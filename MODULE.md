@@ -93,7 +93,7 @@ example.com {
 
 ## Documentation
 
-Complete documentation lives in the [`docs/`](docs/) directory. Start at [`docs/README.md`](docs/README.md).
+Complete documentation lives in the [`docs/`](docs/) directory. Start at [`docs/introduction.md`](docs/introduction.md).
 
 ## Repository
 
