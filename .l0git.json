@@ -1,0 +1,9 @@
+{
+  "gate_options": {
+    "large_file_tracked": {
+      "exclude_paths": [
+        "dns_blacklist.txt"
+      ]
+    }
+  }
+}
