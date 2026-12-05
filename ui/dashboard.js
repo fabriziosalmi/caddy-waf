@@ -65,14 +65,16 @@
       for (let i = 0; i < n; i++) { const x = pad + (W - 2 * pad) * (n === 1 ? 0 : i / (n - 1)); const y = H - pad - (H - 2 * pad) * (vals[i] / max); d += (i ? "L" : "M") + x.toFixed(1) + "," + y.toFixed(1) + " "; }
       const col = getComputedStyle(document.documentElement).getPropertyValue(id.includes("blocked") ? "--bad" : id.includes("allowed") ? "--ok" : "--accent").trim();
       svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+      // slopless-disable-next-line VBC-070 -- path data is built from numbers and the colour from a CSS custom property; no request data
       svg.innerHTML = `<path d="${d}L${(W - pad).toFixed(1)},${H - pad} L${pad},${H - pad} Z" fill="${col}" opacity="0.12"/><path d="${d}" fill="none" stroke="${col}" stroke-width="1.6" vector-effect="non-scaling-stroke"/>`;
     },
     bars(id, items, { label, value, cls } = {}) {
       const el = $(id);
       if (!items || !items.length) { el.innerHTML = '<div class="empty">no data yet</div>'; return; }
       const max = Math.max(1, ...items.map(value));
+      // slopless-disable-next-line VBC-070 -- every interpolated value goes through fmt.esc or fmt.num
       el.innerHTML = items.map((it) => {
-        const v = value(it), w = Math.max(2, (v / max) * 100), c = cls ? cls(it) : "";
+        const v = value(it), w = Math.max(2, (v / max) * 100), c = cls ? fmt.esc(cls(it)) : "";
         return `<div class="row"><span class="lbl" title="${fmt.esc(label(it))}">${fmt.esc(label(it))}</span>` +
           `<span class="track"><span class="fill ${c}" style="width:${w}%"></span></span>` +
           `<span class="val">${fmt.num(v)}</span></div>`;
@@ -111,6 +113,7 @@
     recent(m) {
       const items = (((m.recent || {}).items) || []), tb = $("recent");
       if (!items.length) { tb.innerHTML = '<tr><td colspan="8" class="empty">no blocks recorded yet</td></tr>'; return; }
+      // slopless-disable-next-line VBC-070 -- every interpolated value goes through fmt.esc; fmt.flag only returns regional-indicator code points
       tb.innerHTML = items.map((it) => {
         const t = new Date(it.ts_ms || 0).toLocaleTimeString();
         const src = `<span class="ip">${fmt.esc(it.ip)}</span>` + (it.country ? ` <span title="${fmt.esc(it.country)}">${fmt.flag(it.country)}</span>` : "");
