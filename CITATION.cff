@@ -1,0 +1,41 @@
+cff-version: 1.2.0
+type: software
+message: "If you use caddy-waf in research, benchmarks, or production documentation, please cite it as below."
+title: "caddy-waf"
+abstract: "Caddy WAF (Regex Rules, IP and DNS filtering, Rate Limiting, GeoIP, Tor, Anomaly Detection)"
+authors:
+  - family-names: "Salmi"
+    given-names: "Fabrizio"
+    alias: "fabriziosalmi"
+repository-code: "https://github.com/fabriziosalmi/caddy-waf"
+url: "https://github.com/fabriziosalmi/caddy-waf"
+license: "AGPL-3.0"
+version: "0.4.19"
+date-released: "2026-11-25"
+keywords:
+  - caddy
+  - caddy-plugin
+  - caddyserver
+  - web-application-firewall
+  - security-tools
+  - waf
+  - web-security
+  - caddy-module
+  - caddy-security
+  - dns-blacklist
+  - dns-filtering
+  - geo-blocking
+  - geoip2
+  - ip-blacklist
+  - ip-filtering
+  - owasp
+  - rate-limiter
+  - rate-limiting
+  - go
+  - cybersecurity
+  - dns
+  - networking
+  - security-tooling
+  - reverse-proxy
+  - web-server
+  - open-source
