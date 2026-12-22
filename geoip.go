@@ -6,19 +6,26 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/oschwald/maxminddb-golang"
 	"go.uber.org/zap"
 )
 
+// DefaultGeoIPCacheSize is the number of client addresses whose GeoIP record
+// the cache keeps when geoip_cache_size is not set.
+const DefaultGeoIPCacheSize = 65536
+
 // GeoIPHandler struct
 type GeoIPHandler struct {
-	logger                      *zap.Logger
+	logger *zap.Logger
+	// geoIPCache maps a client address to its country record. It never holds
+	// more than geoIPCacheMax entries (#277): one entry per distinct client
+	// address used to stay forever, so memory grew with every new address
+	// (cheap to rotate with IPv6).
 	geoIPCache                  map[string]GeoIPRecord
+	geoIPCacheMax               int
 	geoIPCacheMutex             sync.RWMutex
-	geoIPCacheTTL               time.Duration // Configurable TTL for cache
-	geoIPLookupFallbackBehavior string        // "default", "none", or a specific country code
+	geoIPLookupFallbackBehavior string // "default", "none", or a specific country code
 }
 
 // NewGeoIPHandler creates a new GeoIPHandler with a given logger
@@ -29,10 +36,14 @@ func NewGeoIPHandler(logger *zap.Logger) *GeoIPHandler {
 	return &GeoIPHandler{logger: logger}
 }
 
-// WithGeoIPCache enables GeoIP lookup caching.
-func (gh *GeoIPHandler) WithGeoIPCache(ttl time.Duration) {
+// WithGeoIPCache enables GeoIP lookup caching for at most maxEntries client
+// addresses. Zero or less means DefaultGeoIPCacheSize.
+func (gh *GeoIPHandler) WithGeoIPCache(maxEntries int) {
+	if maxEntries <= 0 {
+		maxEntries = DefaultGeoIPCacheSize
+	}
 	gh.geoIPCache = make(map[string]GeoIPRecord)
-	gh.geoIPCacheTTL = ttl
+	gh.geoIPCacheMax = maxEntries
 }
 
 // WithGeoIPLookupFallbackBehavior configures the fallback behavior for GeoIP lookups.
@@ -183,20 +194,24 @@ func (gh *GeoIPHandler) handleGeoIPLookupError(err error, countryList []string) 
 	}
 }
 
-// Helper function to cache GeoIP record
+// cacheGeoIPRecord stores the record for ip. When the cache is full and ip is
+// a new address, the cache is emptied first, so it never holds more than
+// geoIPCacheMax entries.
+//
+// Emptying the whole cache, rather than evicting one entry, is deliberate: it
+// needs nothing beyond the map and the lock already held, and the bound is
+// exact. A miss costs the MMDB lookup the cache only shortcuts, so right after
+// a reset lookups are as fast as with no cache, and a set of active addresses
+// smaller than the bound never triggers one. An LRU would keep the addresses
+// seen recently across a reset, but it needs a list node per entry and a write
+// lock on every hit to reorder it, where a hit here takes only the read lock.
 func (gh *GeoIPHandler) cacheGeoIPRecord(ip string, record GeoIPRecord) {
 	gh.geoIPCacheMutex.Lock()
-	gh.geoIPCache[ip] = record
-	gh.geoIPCacheMutex.Unlock()
-
-	// Invalidate cache entry after TTL
-	if gh.geoIPCacheTTL > 0 {
-		time.AfterFunc(gh.geoIPCacheTTL, func() {
-			gh.geoIPCacheMutex.Lock()
-			delete(gh.geoIPCache, ip)
-			gh.geoIPCacheMutex.Unlock()
-		})
+	defer gh.geoIPCacheMutex.Unlock()
+	if _, ok := gh.geoIPCache[ip]; !ok && len(gh.geoIPCache) >= gh.geoIPCacheMax {
+		clear(gh.geoIPCache)
 	}
+	gh.geoIPCache[ip] = record
 }
 
 // IsASNInList checks if an IP belongs to a list of blocked ASNs
