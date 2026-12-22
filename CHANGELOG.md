@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **WebSockets work behind `waf`** (#281). The response recorder had no `Hijack`, so `reverse_proxy` could not take over the connection after the `101 Switching Protocols` and every upgrade failed with `http.ErrNotSupported`. The recorder now implements `Hijack`: the `101` goes out through Phase 3 first, so a response-header rule can still refuse the upgrade (the client then gets the block response), and the connection is handed over through `http.ResponseController`. Phase 4 does not apply to an upgraded connection, and the log now says so instead of reporting that the body exceeded the inspection limit.
+- **Flushes reach the client** (#282). The recorder forwarded a flush only to a writer with a `Flush` method; Caddy's writers offer `FlushError` and `Unwrap` instead, so behind `waf` every flush was dropped and server-sent events were held back until the response ended. Flushes now go through `http.ResponseController`, and the recorder offers `FlushError` and `Unwrap` itself. A blocked response is still never flushed.
 - **`block-scanners` catches FFUF's default User-Agent.** FFUF sends `Fuzz Faster U Fool v<version>`, which has no `ffuf` token, so directory enumeration with default settings scored 0 and reached upstream. The pattern in `rules.json` and `rules-browser-friendly.json` now also matches `fuzz faster u fool` (case-insensitive). `scanner_ua_test.go` pins it at `anomaly_threshold` 10.
 
 ## [v0.4.19] - 2026-11-25

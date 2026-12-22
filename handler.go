@@ -347,6 +347,16 @@ func (m *Middleware) handleResponseBodyPhase(recorder *responseRecorder, r *http
 		return
 	}
 
+	// An upgraded connection (WebSocket, for one) left HTTP when the upstream
+	// took it over: there is no response body to inspect.
+	if recorder.Hijacked() {
+		m.logger.Info("Connection was upgraded to another protocol; Phase 4 rules do not apply to it",
+			zap.String("log_id", logID),
+			zap.Int("status_code", recorder.StatusCode()),
+		)
+		return
+	}
+
 	// If the recorder had to release bytes early the response is already partly
 	// on the wire, so it can no longer be blocked. Say so rather than scoring a
 	// truncated body and pretending the response was vetted.
