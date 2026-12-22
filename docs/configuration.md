@@ -374,6 +374,19 @@ Raise `max_response_body_size` if you need Phase 4 rules to cover larger
 responses, keeping in mind that the value is the per-in-flight-request memory
 ceiling the WAF may occupy.
 
+### Protocol upgrades (WebSocket)
+
+A `101 Switching Protocols` response from `reverse_proxy` passes through the
+WAF like any other status line: Phase 3 rules see its headers first and can
+block it, in which case the client receives the block response and the
+connection is never upgraded. Once the upgrade goes through, the connection is
+no longer HTTP and the WAF does not inspect the traffic on it, so Phase 4 rules
+do not apply. With Phase 4 rules loaded the WAF logs this at `info` level:
+
+```
+INFO  Connection was upgraded to another protocol; Phase 4 rules do not apply to it  {"log_id":"…","status_code":101}
+```
+
 ---
 
 ## Validation

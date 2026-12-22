@@ -1,9 +1,11 @@
 package caddywaf
 
 import (
+	"bufio"
 	"bytes"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 
 	"go.uber.org/zap"
@@ -133,6 +135,12 @@ var errResponseBlocked = errors.New("caddy-waf: response blocked by a response-p
 // still streams; in inspect mode it is when the held response is released or
 // copied out. Once a response-phase rule blocks, the recorder forwards nothing
 // more of the upstream's, and ServeHTTP writes the block response.
+//
+// Flushes and connection takeovers reach the writer the recorder wraps
+// through http.ResponseController, which also walks wrappers that only offer
+// FlushError and Unwrap, as Caddy's do. Hijack is implemented explicitly so
+// that ResponseController never unwraps past the recorder to take over the
+// connection before Phase 3 has seen the status line (see Hijack).
 type responseRecorder struct {
 	http.ResponseWriter
 	body       *bytes.Buffer
@@ -150,6 +158,7 @@ type responseRecorder struct {
 	blocked       bool        // True once a response-phase rule blocked this response.
 	blockStatus   int         // Status the block response is written with.
 	blockReason   string      // Reason the default block response reports.
+	hijacked      bool        // True once the upstream took over the connection (a protocol upgrade).
 }
 
 // NewResponseRecorder creates a new responseRecorder that buffers up to
@@ -315,19 +324,84 @@ func (r *responseRecorder) Write(b []byte) (int, error) {
 // commits the status line, so Phase 3 sees the headers first; a blocked
 // response is never flushed.
 func (r *responseRecorder) Flush() {
+	_ = r.FlushError()
+}
+
+// FlushError is Flush with the error reported; http.ResponseController
+// prefers it over Flush. The flush is forwarded through
+// http.ResponseController, so it also reaches a wrapped writer that has no
+// Flush method of its own but offers FlushError or Unwrap, as Caddy's
+// writers do (#282).
+func (r *responseRecorder) FlushError() error {
 	if r.blocked {
-		return
+		return errResponseBlocked
 	}
 	if !r.passthrough {
 		if err := r.release(); err != nil {
-			return
+			return err
 		}
 	} else if r.headerCheck != nil && !r.commitHeader(r.StatusCode()) {
-		return
+		return errResponseBlocked
 	}
-	if f, ok := r.ResponseWriter.(http.Flusher); ok {
-		f.Flush()
+	return http.NewResponseController(r.ResponseWriter).Flush()
+}
+
+// Unwrap returns the wrapped writer, for http.ResponseController. It gives
+// ResponseController access to the methods the recorder does not implement
+// itself (read and write deadlines, full duplex). Every method that can put
+// bytes on the wire or take the connection (Write, WriteHeader, Flush,
+// FlushError, Hijack) is implemented on the recorder, and ResponseController
+// calls those before it unwraps.
+func (r *responseRecorder) Unwrap() http.ResponseWriter {
+	return r.ResponseWriter
+}
+
+// Hijack implements http.Hijacker, which a protocol upgrade (WebSocket behind
+// reverse_proxy, which writes 101 and then hijacks) needs (#281). The status
+// line the upstream wrote goes out first, through Phase 3, exactly as on any
+// other commit: a response-header rule can still refuse the upgrade, and in
+// inspect mode the held 101 is sent before the connection changes hands. A
+// blocked response is never hijacked; ServeHTTP then writes the block
+// response on the still intact HTTP connection. Once the connection is taken
+// over nothing more passes through the recorder, so Phase 4 does not apply.
+//
+// Without this method, Unwrap would let http.ResponseController hijack the
+// wrapped writer directly and skip Phase 3.
+func (r *responseRecorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	if r.blocked {
+		return nil, nil, errResponseBlocked
 	}
+	switch {
+	case r.statusCode == 0:
+		// The upstream wrote no status: nothing is sent before the takeover,
+		// but Phase 3 still sees the headers and can refuse it.
+		if r.checkHeaders() {
+			return nil, nil, errResponseBlocked
+		}
+	case !r.passthrough:
+		// Inspect mode: send the held status line (and anything buffered).
+		if err := r.release(); err != nil {
+			return nil, nil, err
+		}
+	default:
+		if !r.commitHeader(r.statusCode) {
+			return nil, nil, errResponseBlocked
+		}
+	}
+	conn, brw, err := http.NewResponseController(r.ResponseWriter).Hijack()
+	if err != nil {
+		return nil, nil, err
+	}
+	r.hijacked = true
+	r.passthrough = true
+	r.partial = true
+	r.headerSent = true
+	return conn, brw, nil
+}
+
+// Hijacked reports whether the upstream took over the connection.
+func (r *responseRecorder) Hijacked() bool {
+	return r.hijacked
 }
 
 // release hands the buffered bytes to the client and puts the recorder into
