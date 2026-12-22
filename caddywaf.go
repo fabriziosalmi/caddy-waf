@@ -288,7 +288,7 @@ func (m *Middleware) Provision(ctx caddy.Context) error {
 	m.requestValueExtractor = NewRequestValueExtractor(m.logger, m.redactEnabled(), m.MaxRequestBodySize)
 
 	// Configure GeoIP handler
-	m.geoIPHandler.WithGeoIPCache(m.geoIPCacheTTL)
+	m.geoIPHandler.WithGeoIPCache(m.GeoIPCacheSize)
 	m.geoIPHandler.WithGeoIPLookupFallbackBehavior(m.geoIPLookupFallbackBehavior)
 
 	// Initialize TorConfig with default values if not set
@@ -896,6 +896,11 @@ func (m *Middleware) Validate() error {
 	// Validate max response body size
 	if m.MaxResponseBodySize < 0 {
 		return fmt.Errorf("max_response_body_size cannot be negative: %d", m.MaxResponseBodySize)
+	}
+
+	// Validate GeoIP cache size
+	if m.GeoIPCacheSize < 0 {
+		return fmt.Errorf("geoip_cache_size cannot be negative: %d", m.GeoIPCacheSize)
 	}
 
 	// Validate log buffer

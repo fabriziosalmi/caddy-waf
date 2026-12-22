@@ -189,6 +189,7 @@ func (cl *ConfigLoader) UnmarshalCaddyfile(d *caddyfile.Dispenser, m *Middleware
 		"whitelist_countries":         cl.parseCountryBlockDirective(false), // Use directive-specific helper
 		"block_asns":                  cl.parseBlockASNsDirective,           // Add ASN block directive
 		"geoip_fail_open":             cl.parseGeoIPFailOpen,
+		"geoip_cache_size":            cl.parseGeoIPCacheSize,
 		"log_severity":                cl.parseLogSeverity,
 		"log_json":                    cl.parseLogJSON,
 		"rule_file":                   cl.parseRuleFile,
@@ -710,6 +711,18 @@ func (cl *ConfigLoader) parseLogBuffer(d *caddyfile.Dispenser, m *Middleware) er
 	}
 	m.LogBuffer = buffer
 	cl.logger.Debug("Log buffer size set", zap.Int("size", buffer), zap.String("file", d.File()), zap.Int("line", d.Line()))
+	return nil
+}
+
+// parseGeoIPCacheSize parses `geoip_cache_size <positive int>`: how many
+// client addresses the GeoIP country cache keeps.
+func (cl *ConfigLoader) parseGeoIPCacheSize(d *caddyfile.Dispenser, m *Middleware) error {
+	size, err := cl.parsePositiveInteger(d, "geoip_cache_size")
+	if err != nil {
+		return err
+	}
+	m.GeoIPCacheSize = size
+	cl.logger.Debug("GeoIP cache size set", zap.Int("size", size), zap.String("file", d.File()), zap.Int("line", d.Line()))
 	return nil
 }
 

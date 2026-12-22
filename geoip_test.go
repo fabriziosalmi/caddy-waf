@@ -2,7 +2,6 @@ package caddywaf
 
 import (
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"go.uber.org/zap"
@@ -24,15 +23,18 @@ func TestNewGeoIPHandler(t *testing.T) {
 
 func TestWithGeoIPCache(t *testing.T) {
 	handler := NewGeoIPHandler(nil)
-	ttl := 5 * time.Minute
-	handler.WithGeoIPCache(ttl)
+	handler.WithGeoIPCache(128)
 
 	if handler.geoIPCache == nil {
 		t.Error("Cache not initialized")
 	}
+	if handler.geoIPCacheMax != 128 {
+		t.Errorf("Expected a bound of 128, got %d", handler.geoIPCacheMax)
+	}
 
-	if handler.geoIPCacheTTL != ttl {
-		t.Errorf("Expected TTL %v, got %v", ttl, handler.geoIPCacheTTL)
+	handler.WithGeoIPCache(0)
+	if handler.geoIPCacheMax != DefaultGeoIPCacheSize {
+		t.Errorf("Expected the default bound %d for 0, got %d", DefaultGeoIPCacheSize, handler.geoIPCacheMax)
 	}
 }
 

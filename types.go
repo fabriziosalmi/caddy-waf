@@ -231,7 +231,6 @@ type Middleware struct {
 	logLevel         zapcore.Level
 	isShuttingDown   bool
 
-	geoIPCacheTTL               time.Duration
 	geoIPLookupFallbackBehavior string
 
 	CustomResponses map[int]CustomBlockResponse `json:"custom_responses,omitempty"`
@@ -245,6 +244,9 @@ type Middleware struct {
 	MaxRequestBodySize  int64 `json:"max_request_body_size,omitempty"`
 	MaxResponseBodySize int64 `json:"max_response_body_size,omitempty"`
 	GeoIPFailOpen       bool  `json:"geoip_fail_open,omitempty"`
+	// GeoIPCacheSize is the number of client addresses whose GeoIP country
+	// record is cached. Zero means DefaultGeoIPCacheSize.
+	GeoIPCacheSize int `json:"geoip_cache_size,omitempty"`
 	// BlockOversizeRequestBody, when true, blocks a request whose body exceeds
 	// MaxRequestBodySize instead of forwarding the un-inspected tail. Off by
 	// default so large legitimate bodies keep streaming; on, it closes the

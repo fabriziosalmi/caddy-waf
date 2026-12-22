@@ -112,6 +112,7 @@ The full list is the `directiveHandlers` map in [`config.go`](https://github.com
 | `whitelist_countries` | `<mmdb> <ISO> [<ISO> …]` | disabled | Allow only requests whose source country is in the list. |
 | `block_asns` | `<mmdb> <ASN> [<ASN> …]` | disabled | Block requests whose source IP belongs to one of the listed ASNs. ASN values are decimal integers without a leading `AS`. |
 | `geoip_fail_open` | `[true\|false]` | `false` | When a GeoIP/ASN lookup fails (e.g. missing database), allow the request instead of blocking it with `403`. A bare directive enables it. See [Fail-safe behaviour](/security#request-time). |
+| `geoip_cache_size` | `<positive int>` | `65536` | Number of client addresses whose GeoIP country is cached. When the cache is full and a new address arrives, the cache is emptied, so memory stays bounded however many distinct addresses arrive. JSON: `geoip_cache_size`. See [Caching](/geoblocking#caching). |
 | `custom_response` | `<status> <content-type> <inline-body…>` _or_ `<status> <content-type> <file-path>` | unset | Custom block response. Repeat with different status codes. |
 | `redact_sensitive_data` | `[on\|off]` | **on** | Redact sensitive values in logs — both by target-name key and by value content. On by default; disable with `redact_sensitive_data off` (JSON: `false`). The redaction key list is in [`logging.go`](https://github.com/fabriziosalmi/caddy-waf/blob/main/logging.go) (`sensitiveKeys`). |
 | `tor` | block (see below) | disabled | Enable Tor exit-node blocking. |
@@ -203,7 +204,7 @@ The following fields exist on the `Middleware` struct (in [`types.go`](https://g
 
 Additionally:
 
-- `geoIPCacheTTL` and `geoIPLookupFallbackBehavior` are configured on the `GeoIPHandler` programmatically (see [`caddywaf.go`](https://github.com/fabriziosalmi/caddy-waf/blob/main/caddywaf.go), `Provision`); they do not currently have Caddyfile or JSON tags.
+- `geoIPLookupFallbackBehavior` is configured on the `GeoIPHandler` programmatically (see [`caddywaf.go`](https://github.com/fabriziosalmi/caddy-waf/blob/main/caddywaf.go), `Provision`); it does not currently have a Caddyfile or JSON tag.
 
 A JSON config snippet equivalent to the minimal Caddyfile:
 
@@ -397,6 +398,7 @@ INFO  Connection was upgraded to another protocol; Phase 4 rules do not apply to
 - `max_request_body_size` ≥ 0
 - `max_response_body_size` ≥ 0
 - `log_buffer` ≥ 0
+- `geoip_cache_size` ≥ 0 (`0` means the default)
 - When `rate_limit.requests > 0`: `window > 0` and `cleanup_interval > 0`
 
 Any of these failing aborts startup with a descriptive error.

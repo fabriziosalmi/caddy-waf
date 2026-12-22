@@ -97,10 +97,21 @@ This applies to both the country whitelist/blacklist check and the ASN check. It
 
 ## Caching
 
-`GeoIPHandler` exposes:
+The country of each client address is cached, so a returning client is not
+looked up in the MMDB again. The cache holds at most `geoip_cache_size`
+addresses (default `65536`); when it is full and a new address arrives, it is
+emptied and fills again. Its memory is therefore bounded however many distinct
+addresses reach the server. Measured on Go 1.27 (arm64), a full cache at the
+default size holds about 6 MiB of heap for IPv6 addresses. ASN lookups are not
+cached.
 
-- `WithGeoIPCache(ttl)` — enables a per-IP cache of decoded MMDB records, with optional TTL-based eviction.
-- `WithGeoIPLookupFallbackBehavior(behavior)` — controls what to do on lookup error inside `IsCountryInList` (independent of `geoip_fail_open`):
+```caddyfile
+waf {
+    geoip_cache_size 131072
+}
+```
+
+`GeoIPHandler` also exposes `WithGeoIPLookupFallbackBehavior(behavior)`, which controls what to do on lookup error inside `IsCountryInList` (independent of `geoip_fail_open`):
 
 | `behavior` | Effect on lookup failure inside `IsCountryInList` |
 |---|---|
@@ -109,7 +120,7 @@ This applies to both the country whitelist/blacklist check and the ASN check. It
 | `"default"` | Treat the IP as **not** in the list and return `(false, nil)`. |
 | any ISO country code (e.g. `"US"`) | Pretend the lookup returned that country. If the country is in the configured list, the request is treated as a match. |
 
-Both cache TTL and fallback behaviour are currently set programmatically only — no Caddyfile / JSON tag exposes them at the time of writing. They are wired in `Provision` (see [`caddywaf.go`](https://github.com/fabriziosalmi/caddy-waf/blob/main/caddywaf.go)).
+The fallback behaviour is set programmatically only; no Caddyfile or JSON tag exposes it at the time of writing. It is wired in `Provision` (see [`caddywaf.go`](https://github.com/fabriziosalmi/caddy-waf/blob/main/caddywaf.go)).
 
 ## Counters
 
