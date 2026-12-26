@@ -12,6 +12,7 @@ blocklist_sources = {
     "Blocklist.de - SSH": "https://www.blocklist.de/lists/ssh.txt",
     "Greensnow": "https://blocklist.greensnow.co/greensnow.txt",
     "NetAPI": "https://netapi.com/api2/netapi-compromised-ips.txt",
+    "Vetter": "https://vetter.sh/lists/vetter-all-7d.txt",
 }
 
 # Tor Exit Node Source
