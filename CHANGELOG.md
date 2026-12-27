@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Hot reload survives a file written while Caddy starts, on macOS and the BSDs.** There fsnotify's `Add` lists the watched directory, then opens and watches every entry, and an atomic write during that scan broke the watch in two ways: the temp file vanished before its stat and `Add` failed for the whole directory ("Failed to watch directory", the watcher stopped), or the file was replaced between its open and its watch, which then sat on the replaced file and never fired again. Either way the file was not reloaded again until Caddy restarted. The watcher now tries `Add` again (up to ten times, 20 ms apart) while the directory exists, watches the directory afresh when the file is not the same file after `Add` as before it, and reads the file once when it had to do either, since a change made meanwhile sent no event. Linux is not affected. These were the intermittent failures of `TestWhitelistFileCreatedAfterStartIsPickedUp` and `TestWhitelistFileWatcherReloadsOnAtomicRename`.
+
 ## [v0.4.21] - 2026-12-29
 
 ### Security
