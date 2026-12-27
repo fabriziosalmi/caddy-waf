@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **A config reload releases the old WAF instance.** The module had no `Cleanup`, the method Caddy calls when it unloads a module, so its `Shutdown` never ran inside Caddy. Measured on Caddy 2.11.9 with two watched files and a log file: each reload left one more open log file descriptor, two inotify handles and five goroutines (file watchers, the log worker); with Tor blocking enabled, each old instance also kept downloading the exit node list and rewriting the blacklist file. Caddy now calls `Cleanup` on every reload, at shutdown and after a Provision that failed, and it closes the log file and stops the watchers, the log worker, the rate limiter cleanup and the Tor updates. A request still being handled while the module is unloaded can still log: the log channel is no longer closed, because a send on a closed channel panics. The per-rule hit counts logged at unload are now at Debug, so a reload adds two lines to the log, not one per rule.
+
 ## [v0.4.21] - 2026-12-29
 
 ### Security

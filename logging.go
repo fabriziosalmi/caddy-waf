@@ -93,6 +93,14 @@ func (m *Middleware) logRequest(level zapcore.Level, msg string, r *http.Request
 
 	allFields := m.prepareLogFields(r, fields) // Prepare all fields in one function
 
+	// Once the worker has stopped nobody reads the channel: log directly.
+	select {
+	case <-m.logStop:
+		m.logger.Log(level, msg, allFields...)
+		return
+	default:
+	}
+
 	// Send the log entry to the buffered channel
 	select {
 	case m.logChan <- LogEntry{Level: level, Message: msg, Fields: allFields}:
@@ -234,18 +242,41 @@ func (m *Middleware) StartLogWorker() {
 		m.LogBuffer = 1000 // Setting default log buffer
 	}
 	m.logChan = make(chan LogEntry, m.LogBuffer) // Buffer size can be adjusted
+	m.logStop = make(chan struct{})
 	m.logDone = make(chan struct{})
 
+	entries, stop, done := m.logChan, m.logStop, m.logDone
 	go func() {
-		for entry := range m.logChan {
-			m.logger.Log(entry.Level, entry.Message, entry.Fields...)
+		defer close(done)
+		for {
+			select {
+			case entry := <-entries:
+				m.logger.Log(entry.Level, entry.Message, entry.Fields...)
+			case <-stop:
+				// Write what was queued before the stop, then exit.
+				for {
+					select {
+					case entry := <-entries:
+						m.logger.Log(entry.Level, entry.Message, entry.Fields...)
+					default:
+						return
+					}
+				}
+			}
 		}
-		close(m.logDone) // Signal that the worker has finished
 	}()
 }
 
-// StopLogWorker stops the background logging worker.
+// StopLogWorker stops the background logging worker once it has written every
+// entry queued so far. It may be called more than once, and before
+// StartLogWorker. The channel is never closed: when Caddy unloads the module, a
+// request whose handler is still running (an upgraded connection, or one past
+// the grace period) may still log, and a send on a closed channel panics, even
+// inside a select with a default case.
 func (m *Middleware) StopLogWorker() {
-	close(m.logChan) // Close the channel to stop the worker
-	<-m.logDone      // Wait for the worker to finish processing
+	if m.logStop == nil {
+		return
+	}
+	m.logStopOnce.Do(func() { close(m.logStop) })
+	<-m.logDone
 }
