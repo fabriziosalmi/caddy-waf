@@ -9,7 +9,9 @@
 # benign request in crs_bundle_test.go was blocked by the rule; the comment is
 # copied into COVERAGE.md as the reason.
 
+921120 remove-target BODY   # every file part of a raw multipart body starts with a "Content-Type:" line after CRLF, so the rule blocked every upload; query-string and cookie coverage stays, a CRLF in a url-encoded POST body is no longer caught (TestCRSPL1KnownGaps)
 921150 remove-target BODY   # [\n\r] in a raw multipart, JSON or YAML body is framing, not header injection; query-string coverage stays (921160 covers names)
+942540 remove-target BODY   # the Content-Disposition of every file part ("name=\"file\"; filename=") puts a quote before a semicolon, so the rule blocked every upload; query-string and cookie coverage stays
 942190 remove-target BODY   # the quote-prefixed keyword branch matches JSON keys such as "select" and "having"; query-string coverage stays
 932130 remove-target BODY   # ${...} shell-expression syntax is also CI/template syntax (${{ inputs.x }}) in YAML/JSON bodies; $(...) in bodies is still caught by 932235/932260 and ${IFS}-style variables by 932160
 

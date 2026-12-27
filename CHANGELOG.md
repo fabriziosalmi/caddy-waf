@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **File uploads pass the CRS PL1 bundle.** With `rules/crs/crs-pl1.json` loaded as documented (`anomaly_threshold 5`, `log_scores_block`), every `multipart/form-data` request with a file was blocked: `crs-921120` matched the CRLF before the `Content-Type:` line of each file part, and `crs-942540` the `"; filename=` of its `Content-Disposition`. Both rules no longer run on the raw body, as `921150` already did not (`tuning.txt`). They still run on the query string and the cookies; a CRLF injection or a quote followed by `;` in a url-encoded POST body is now a known gap, pinned by `TestCRSPL1KnownGaps`. The benign corpus gained a file upload.
+
 ## [v0.4.21] - 2026-12-29
 
 ### Security
