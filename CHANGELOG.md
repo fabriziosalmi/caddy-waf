@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.4.20] - 2026-12-28
+
 ### Changed
 - **A country or ASN filter without its GeoIP database stops Caddy from starting.** With `block_countries`, `whitelist_countries` or `block_asns` pointing at a missing or unreadable database, caddy-waf logged "will be disabled" (or "Failed to load") and started; every request then failed its lookup and got 403 with `internal_error`. Provision now fails with the path and the error, so `caddy validate` and `caddy run` refuse the config. If you rely on starting without the database, provide it or remove the directive. `TestProvisionRefusesAMissingGeoIPDatabase` pins it.
 
