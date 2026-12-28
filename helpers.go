@@ -2,21 +2,8 @@ package caddywaf
 
 import (
 	"net"
-	"os"
 	"strings"
 )
-
-// fileExists checks if a file exists and is readable.
-func fileExists(path string) bool {
-	if path == "" {
-		return false
-	}
-	info, err := os.Stat(path)
-	if os.IsNotExist(err) {
-		return false
-	}
-	return !info.IsDir()
-}
 
 // isIPv4 - checks if input IP is of type v4
 //

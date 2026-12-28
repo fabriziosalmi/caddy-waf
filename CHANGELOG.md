@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **A country or ASN filter without its GeoIP database stops Caddy from starting.** With `block_countries`, `whitelist_countries` or `block_asns` pointing at a missing or unreadable database, caddy-waf logged "will be disabled" (or "Failed to load") and started; every request then failed its lookup and got 403 with `internal_error`. Provision now fails with the path and the error, so `caddy validate` and `caddy run` refuse the config. If you rely on starting without the database, provide it or remove the directive. `TestProvisionRefusesAMissingGeoIPDatabase` pins it.
+
 ### Fixed
 - **WebSockets work behind `waf`** (#281). The response recorder had no `Hijack`, so `reverse_proxy` could not take over the connection after the `101 Switching Protocols` and every upgrade failed with `http.ErrNotSupported`. The recorder now implements `Hijack`: the `101` goes out through Phase 3 first, so a response-header rule can still refuse the upgrade (the client then gets the block response), and the connection is handed over through `http.ResponseController`. Phase 4 does not apply to an upgraded connection, and the log now says so instead of reporting that the body exceeded the inspection limit.
 - **Flushes reach the client** (#282). The recorder forwarded a flush only to a writer with a `Flush` method; Caddy's writers offer `FlushError` and `Unwrap` instead, so behind `waf` every flush was dropped and server-sent events were held back until the response ended. Flushes now go through `http.ResponseController`, and the recorder offers `FlushError` and `Unwrap` itself. A blocked response is still never flushed.

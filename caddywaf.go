@@ -248,37 +248,31 @@ func (m *Middleware) Provision(ctx caddy.Context) error {
 			geoIPPath = m.CountryWhitelist.GeoIPDBPath
 		}
 
-		if !fileExists(geoIPPath) {
-			m.logger.Warn("GeoIP database not found. Country blacklisting/whitelisting will be disabled", zap.String("path", geoIPPath))
-		} else {
-			reader, err := maxminddb.Open(geoIPPath)
-			if err != nil {
-				m.logger.Error("Failed to load GeoIP database", zap.String("path", geoIPPath), zap.Error(err))
-			} else {
-				m.logger.Info("GeoIP database loaded successfully", zap.String("path", geoIPPath))
-				if m.CountryBlacklist.Enabled {
-					m.CountryBlacklist.geoIP = reader
-				}
-				if m.CountryWhitelist.Enabled {
-					m.CountryWhitelist.geoIP = reader
-				}
-			}
+		// A country filter without its database cannot work, and a request
+		// whose lookup fails is answered 403 (internal_error): starting anyway
+		// would block every request while the log said the filter was off.
+		reader, err := maxminddb.Open(geoIPPath)
+		if err != nil {
+			return fmt.Errorf("country filter needs the GeoIP country database %q: %w", geoIPPath, err)
+		}
+		m.logger.Info("GeoIP database loaded successfully", zap.String("path", geoIPPath))
+		if m.CountryBlacklist.Enabled {
+			m.CountryBlacklist.geoIP = reader
+		}
+		if m.CountryWhitelist.Enabled {
+			m.CountryWhitelist.geoIP = reader
 		}
 	}
 
 	// Configure ASN blocking
 	if m.BlockASNs.Enabled {
-		if !fileExists(m.BlockASNs.GeoIPDBPath) {
-			m.logger.Warn("ASN GeoIP database not found. ASN blocking will be disabled", zap.String("path", m.BlockASNs.GeoIPDBPath))
-		} else {
-			reader, err := maxminddb.Open(m.BlockASNs.GeoIPDBPath)
-			if err != nil {
-				m.logger.Error("Failed to load ASN GeoIP database", zap.String("path", m.BlockASNs.GeoIPDBPath), zap.Error(err))
-			} else {
-				m.logger.Info("ASN GeoIP database loaded successfully", zap.String("path", m.BlockASNs.GeoIPDBPath))
-				m.BlockASNs.geoIP = reader
-			}
+		// Same reasoning as the country filter: fail at start, not per request.
+		reader, err := maxminddb.Open(m.BlockASNs.GeoIPDBPath)
+		if err != nil {
+			return fmt.Errorf("block_asns needs the GeoIP ASN database %q: %w", m.BlockASNs.GeoIPDBPath, err)
 		}
+		m.logger.Info("ASN GeoIP database loaded successfully", zap.String("path", m.BlockASNs.GeoIPDBPath))
+		m.BlockASNs.geoIP = reader
 	}
 
 	// Initialize config and blacklist loaders
