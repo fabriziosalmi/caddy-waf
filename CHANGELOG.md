@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.4.21] - 2026-12-29
+
 ### Security
 - **The WAF stays active when its log file cannot be opened** (GHSA-57qq-398m-m563). Provision returned right after failing to open `log_path`, before the rules, the IP and DNS blacklists, the whitelists, the trusted proxies, the rate limiter and the GeoIP databases were set up, so Caddy served every request unfiltered while the log only said "logging only to console". The default relative path (`debug.json` from a Caddyfile, `log.json` from a JSON config) makes this the normal case for the `caddy` service user of the official packages, which has no writable working directory. The WAF now logs to the console only, at Error, and sets up everything else as usual.
 - **The IP blacklist checks every `X-Forwarded-For` line** (GHSA-mvcg-q6xp-cgpq). Only the first header line was read. HAProxy's `option forwardfor` appends the client as a new line after any line the client sent, so a blacklisted client behind it could hide its address with one forged header. This completes the fix of GHSA-w6gv-76q4-prqg.
