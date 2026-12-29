@@ -288,7 +288,10 @@ func (m *Middleware) hasRequestBodyRules() bool {
 		for _, rule := range m.Rules[phase] {
 			for _, t := range rule.Targets {
 				u := strings.ToUpper(strings.TrimSpace(t))
-				if u == "BODY" || u == "REQUEST_BODY" || strings.HasPrefix(u, "JSON_PATH:") {
+				// FILE_NAME and FILE_MIME_TYPE read the multipart parts from the
+				// buffered body too.
+				if u == "BODY" || u == "REQUEST_BODY" || strings.HasPrefix(u, "JSON_PATH:") ||
+					u == TargetFileName || u == TargetFileMIMEType {
 					return true
 				}
 			}
@@ -480,21 +483,31 @@ func (m *Middleware) handlePhase(w http.ResponseWriter, r *http.Request, phase i
 		// by forging a listed address; that is harmless. Deciding which
 		// forwarded values to *trust* needs a trusted_proxies option and is
 		// tracked in issue #94.
-		candidates := []string{r.RemoteAddr}
-		if xForwardedFor := r.Header.Get("X-Forwarded-For"); xForwardedFor != "" {
-			for _, hop := range strings.Split(xForwardedFor, ",") {
-				if hop = strings.TrimSpace(hop); hop != "" {
-					candidates = append(candidates, hop)
+		//
+		// Every X-Forwarded-For header line is read, not just the first: a
+		// proxy such as HAProxy (option forwardfor) appends the real client as
+		// a new line after any line the client sent, so reading only the first
+		// line let a blacklisted client hide behind a forged header.
+		// The hops are walked in place, without collecting them, so a long
+		// header costs no allocation per hop.
+		blacklistedHop := func() string {
+			if m.isIPBlacklisted(r.RemoteAddr) {
+				return r.RemoteAddr
+			}
+			for _, line := range r.Header.Values("X-Forwarded-For") {
+				for line != "" {
+					var hop string
+					hop, line, _ = strings.Cut(line, ",")
+					if hop = strings.TrimSpace(hop); hop != "" && m.isIPBlacklisted(hop) {
+						return hop
+					}
 				}
 			}
+			return ""
 		}
 
-		if ipExempt {
-			candidates = nil
-		}
-
-		for _, candidate := range candidates {
-			if m.isIPBlacklisted(candidate) {
+		if !ipExempt {
+			if candidate := blacklistedHop(); candidate != "" {
 				m.logger.Debug("Starting IP blacklist phase",
 					zap.String("matched", candidate),
 					zap.String("remote_addr", r.RemoteAddr),
@@ -644,27 +657,29 @@ func (m *Middleware) handlePhase(w http.ResponseWriter, r *http.Request, phase i
 	// replaces one per rule (#115).
 	type cachedValue struct {
 		value string
+		extra []string
 		err   error
 	}
 	valueCache := make(map[string]cachedValue)
-	extract := func(target string) (string, error) {
+	extract := func(target string) (string, []string, error) {
 		if cv, ok := valueCache[target]; ok {
-			return cv.value, cv.err
+			return cv.value, cv.extra, cv.err
 		}
 		var v string
+		var x []string
 		var e error
 		if phase == 3 || phase == 4 {
 			if recorder, ok := w.(*responseRecorder); ok {
-				v, e = m.extractValue(target, r, recorder)
+				v, x, e = m.extractValues(target, r, recorder)
 			} else {
 				m.logger.Error("response recorder is not available in phase 3 or 4 when required")
-				v, e = m.extractValue(target, r, nil)
+				v, x, e = m.extractValues(target, r, nil)
 			}
 		} else {
-			v, e = m.extractValue(target, r, nil)
+			v, x, e = m.extractValues(target, r, nil)
 		}
-		valueCache[target] = cachedValue{value: v, err: e}
-		return v, e
+		valueCache[target] = cachedValue{value: v, extra: x, err: e}
+		return v, x, e
 	}
 
 	for _, rule := range rules {
@@ -684,7 +699,7 @@ func (m *Middleware) handlePhase(w http.ResponseWriter, r *http.Request, phase i
 			if ce := m.logger.Check(zapcore.DebugLevel, "Extracting value for target"); ce != nil {
 				ce.Write(zap.String("target", target), zap.String("rule_id", rule.ID))
 			}
-			value, err := extract(target)
+			value, extra, err := extract(target)
 			if err != nil {
 				if debugOn {
 					m.logger.Debug("Failed to extract value for target, skipping rule for this target",
@@ -713,10 +728,17 @@ func (m *Middleware) handlePhase(w http.ResponseWriter, r *http.Request, phase i
 			// copy. Because raw is tested first, a rule that matches today cannot
 			// stop matching; the normalized pass can only add coverage. The
 			// nv != value guard means unencoded traffic pays no extra regex.
-			matched := rule.regex.MatchString(value)
-			if !matched {
-				if nv, changed := normalizeForTarget(&rule, target, value); changed {
-					matched = rule.regex.MatchString(nv)
+			//
+			// The primary value is tested first, then each further value of the
+			// target (another line of a repeated header, another value of a
+			// repeated parameter or cookie, the cookies as sent). The first value
+			// that matches is the one reported, and a rule still counts once per
+			// target.
+			matched := ruleMatchesValue(&rule, target, value)
+			for i := 0; !matched && i < len(extra); i++ {
+				if ruleMatchesValue(&rule, target, extra[i]) {
+					matched = true
+					value = extra[i]
 				}
 			}
 			if matched {
@@ -782,6 +804,18 @@ func (m *Middleware) handlePhase(w http.ResponseWriter, r *http.Request, phase i
 	}
 
 	m.allowRequest(state)
+}
+
+// ruleMatchesValue tests one extracted value against a rule: the raw value
+// first, then its normalized copy when normalization changes it.
+func ruleMatchesValue(rule *Rule, target, value string) bool {
+	if rule.regex.MatchString(value) {
+		return true
+	}
+	if nv, changed := normalizeForTarget(rule, target, value); changed {
+		return rule.regex.MatchString(nv)
+	}
+	return false
 }
 
 // incrementRateLimiterBlockedRequestsMetric increments the blocked requests metric for the rate limiter.

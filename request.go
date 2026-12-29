@@ -6,8 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
+	"mime/multipart"
 	"net/http"
+	"net/textproto"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -81,11 +85,75 @@ func NewRequestValueExtractor(logger *zap.Logger, redactSensitiveData bool, maxB
 	return &RequestValueExtractor{logger: logger, redactSensitiveData: redactSensitiveData, maxBodySize: maxBodySize}
 }
 
-// ExtractValue extracts values based on the target, handling comma separated targets
+// targetPrefixAliases are the ModSecurity/CRS spellings of the dynamic target
+// prefixes, matched case-insensitively like the canonical prefixes.
+var targetPrefixAliases = [...]struct{ alias, canon string }{
+	{"REQUEST_HEADERS:", TargetHeadersPrefix},
+	{"REQUEST_COOKIES:", TargetCookiesPrefix},
+}
+
+// hasPrefixFoldASCII reports whether s starts with the ASCII prefix, ignoring
+// ASCII case. It compares bytes, so a non-ASCII letter that upper-cases to an
+// ASCII one (U+017F upper-cases to "S") can never shift the argument that
+// follows the prefix.
+func hasPrefixFoldASCII(s, prefix string) bool {
+	if len(s) < len(prefix) {
+		return false
+	}
+	for i := 0; i < len(prefix); i++ {
+		c := s[i]
+		if c >= 'a' && c <= 'z' {
+			c -= 'a' - 'A'
+		}
+		if c != prefix[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// dynamicTargetPrefixes are the canonical dynamic target prefixes.
+var dynamicTargetPrefixes = [...]string{
+	TargetHeadersPrefix, TargetResponseHeadersPrefix, TargetCookiesPrefix,
+	TargetURLParamPrefix, TargetJSONPathPrefix,
+}
+
+// dynamicTarget splits a dynamic target into its canonical prefix and its
+// argument. The prefix, or its ModSecurity/CRS alias, is matched ignoring ASCII
+// case; the argument keeps its case. prefix is "" when target is not dynamic.
+func dynamicTarget(target string) (prefix, arg string) {
+	for _, a := range targetPrefixAliases {
+		if hasPrefixFoldASCII(target, a.alias) {
+			return a.canon, target[len(a.alias):]
+		}
+	}
+	for _, p := range dynamicTargetPrefixes {
+		if hasPrefixFoldASCII(target, p) {
+			return p, target[len(p):]
+		}
+	}
+	return "", ""
+}
+
+// ExtractValue extracts the primary value of a target, handling comma separated
+// targets. It is the value the rule engine always tests first; ExtractValues
+// adds the further values of the same target.
 func (rve *RequestValueExtractor) ExtractValue(target string, r *http.Request, w http.ResponseWriter) (string, error) {
+	v, _, err := rve.ExtractValues(target, r, w)
+	return v, err
+}
+
+// ExtractValues returns the primary value of a target and, for targets that can
+// carry more than one value, the others: every line of a repeated header, every
+// value of a repeated parameter or cookie, and the cookies as sent when Go's
+// cookie parser dropped or changed some of them. The primary value is what this
+// target has always produced, so a rule that matches it keeps matching; the
+// extra values only add coverage. extra is nil for the common single-value case,
+// so that case does not allocate.
+func (rve *RequestValueExtractor) ExtractValues(target string, r *http.Request, w http.ResponseWriter) (primary string, extra []string, err error) {
 	target = strings.TrimSpace(target)
 	if target == "" {
-		return "", fmt.Errorf("empty extraction target")
+		return "", nil, fmt.Errorf("empty extraction target")
 	}
 	// If target is a comma separated list, extract values and return them separated by commas.
 	if strings.Contains(target, ",") {
@@ -93,23 +161,24 @@ func (rve *RequestValueExtractor) ExtractValue(target string, r *http.Request, w
 		targets := strings.Split(target, ",")
 		for _, t := range targets {
 			t = strings.TrimSpace(t)
-			v, err := rve.extractSingleValue(t, r, w)
+			v, more, err := rve.extractSingleValue(t, r, w)
 			if err == nil {
 				values = append(values, v)
+				extra = append(extra, more...)
 			} else {
 				rve.logger.Debug("Failed to extract single value from multiple targets.", zap.String("target", t), zap.Error(err))
 				// if one extraction fails we continue and don't return an error.
 			}
 		}
-		return strings.Join(values, ","), nil // Returning concatenated values
+		return strings.Join(values, ","), extra, nil // Returning concatenated values
 	}
 	return rve.extractSingleValue(target, r, w)
 }
 
-// extractSingleValue extracts a value based on a single target
-func (rve *RequestValueExtractor) extractSingleValue(target string, r *http.Request, w http.ResponseWriter) (string, error) {
-	origTarget := target
-	targetUpper := strings.ToUpper(strings.TrimSpace(target))
+// extractSingleValue extracts the values of a single target
+func (rve *RequestValueExtractor) extractSingleValue(target string, r *http.Request, w http.ResponseWriter) (string, []string, error) {
+	target = strings.TrimSpace(target)
+	targetUpper := strings.ToUpper(target)
 	// Canonicalise ModSecurity/CRS target aliases so SecLang-derived rule files
 	// resolve. Without this, targets like REQUEST_COOKIES fell through to
 	// "unknown extraction target" and were silently skipped -- 135 bundled rules
@@ -118,6 +187,7 @@ func (rve *RequestValueExtractor) extractSingleValue(target string, r *http.Requ
 		targetUpper = canon
 	}
 	var unredactedValue string
+	var extra []string
 	var err error
 
 	// Static dispatch on the (canonicalised, upper-cased) target. This runs once
@@ -143,7 +213,9 @@ func (rve *RequestValueExtractor) extractSingleValue(target string, r *http.Requ
 		unredactedValue = r.URL.RawQuery
 		err = rve.checkEmpty(unredactedValue, target, "Query string is empty")
 	case TargetUserAgent:
-		unredactedValue = r.UserAgent()
+		// Every line, as HEADERS:User-Agent; an absent header is still the
+		// empty value, as before.
+		unredactedValue, extra, _ = rve.extractDynamicHeader(r.Header, "User-Agent", target)
 		rve.logIfEmpty(unredactedValue, target, "User-Agent is empty")
 	case TargetPath:
 		unredactedValue = r.URL.Path
@@ -160,40 +232,44 @@ func (rve *RequestValueExtractor) extractSingleValue(target string, r *http.Requ
 	case TargetResponseBody:
 		unredactedValue, err = rve.extractResponseBody(w, target)
 	case TargetFileName:
-		unredactedValue, err = rve.extractFileName(r, target)
+		unredactedValue, extra, err = rve.extractFileName(r, target)
 	case TargetFileMIMEType:
-		unredactedValue, err = rve.extractFileMIMEType(r, target)
+		unredactedValue, extra, err = rve.extractFileMIMEType(r, target)
 	case TargetCookies:
-		unredactedValue, err = rve.extractAllCookies(r.Cookies(), "No cookies found", target)
+		unredactedValue, extra, err = rve.extractAllCookies(r, "No cookies found", target)
 	case TargetContentType:
-		unredactedValue = r.Header.Get("Content-Type")
+		unredactedValue, extra, _ = rve.extractDynamicHeader(r.Header, "Content-Type", target)
 		err = rve.checkEmpty(unredactedValue, target, "Content-Type header not found")
 	case TargetURL:
 		unredactedValue = r.URL.String()
 		err = rve.checkEmpty(unredactedValue, target, "URL could not be extracted")
 	default:
-		switch {
-		case strings.HasPrefix(target, TargetHeadersPrefix):
-			unredactedValue, err = rve.extractDynamicHeader(r.Header, strings.TrimPrefix(target, TargetHeadersPrefix), target)
-		case strings.HasPrefix(target, TargetResponseHeadersPrefix):
+		// Dynamic targets. The prefix is matched case-insensitively, as
+		// docs/rules.md documents; the argument after it keeps its case.
+		// Matching the prefix case-sensitively left "headers:User-Agent" and
+		// "Cookies:session" as unknown targets that silently never matched.
+		prefix, arg := dynamicTarget(target)
+		switch prefix {
+		case TargetHeadersPrefix:
+			unredactedValue, extra, err = rve.extractDynamicHeader(r.Header, arg, target)
+		case TargetResponseHeadersPrefix:
 			if w == nil {
-				return "", errExtractTargetNotHere
+				return "", nil, errExtractTargetNotHere
 			}
-			unredactedValue, err = rve.extractDynamicResponseHeader(w.Header(), strings.TrimPrefix(target, TargetResponseHeadersPrefix), target)
-		case strings.HasPrefix(target, TargetCookiesPrefix):
-			unredactedValue, err = rve.extractDynamicCookie(r, strings.TrimPrefix(target, TargetCookiesPrefix), target)
-		case strings.HasPrefix(targetUpper, TargetURLParamPrefix):
-			// Use the original parameter name (without uppercase conversion).
-			unredactedValue, err = rve.extractURLParam(r.URL, strings.TrimPrefix(origTarget, TargetURLParamPrefix), target)
-		case strings.HasPrefix(targetUpper, TargetJSONPathPrefix):
-			unredactedValue, err = rve.extractValueForJSONPath(r, strings.TrimPrefix(origTarget, TargetJSONPathPrefix), target)
+			unredactedValue, extra, err = rve.extractDynamicResponseHeader(w.Header(), arg, target)
+		case TargetCookiesPrefix:
+			unredactedValue, extra, err = rve.extractDynamicCookie(r, arg, target)
+		case TargetURLParamPrefix:
+			unredactedValue, extra, err = rve.extractURLParam(r.URL, arg, target)
+		case TargetJSONPathPrefix:
+			unredactedValue, err = rve.extractValueForJSONPath(r, arg, target)
 		default:
 			rve.logger.Warn("Unknown extraction target", zap.String("target", target))
-			return "", fmt.Errorf("unknown extraction target: %s", target)
+			return "", nil, fmt.Errorf("unknown extraction target: %s", target)
 		}
 	}
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 
 	// Redact sensitive fields before returning the value (as before)
@@ -206,7 +282,7 @@ func (rve *RequestValueExtractor) extractSingleValue(target string, r *http.Requ
 	)
 
 	// Return the unredacted value for rule matching
-	return unredactedValue, nil
+	return unredactedValue, extra, nil
 }
 
 // Helper function to check for empty value and log debug message if empty
@@ -356,85 +432,510 @@ func (rve *RequestValueExtractor) extractResponseBody(w http.ResponseWriter, tar
 	return recorder.BodyString(), nil
 }
 
-// Helper function to extract filename from multipart form
-func (rve *RequestValueExtractor) extractFileName(r *http.Request, target string) (string, error) {
-	if r.MultipartForm == nil || r.MultipartForm.File == nil {
-		rve.logger.Debug("Multipart form file not found", zap.String("target", target))
-		return "", fmt.Errorf("multipart form file not found for target: %s", target)
-	}
-
-	for _, files := range r.MultipartForm.File {
-		if len(files) > 0 { // Check if there are files
-			return files[0].Filename, nil // Return the first file's name
+// uploadedFiles returns the file name and the Content-Type of every file part
+// of a multipart/form-data request body.
+//
+// Nothing in the request path calls ParseMultipartForm, so r.MultipartForm was
+// always nil and FILE_NAME and FILE_MIME_TYPE never matched: an upload of
+// shell.php passed every file-name rule. The parts are now read from the body
+// window ServeHTTP already buffered, headers only: no part is stored, in memory
+// or on disk. The file name is taken as the client sent it, not through
+// Part.FileName, which keeps only the base name and would hide "../" from the
+// path traversal rules.
+func uploadedFiles(r *http.Request) (names, types []string) {
+	if r.MultipartForm != nil && r.MultipartForm.File != nil {
+		for _, files := range r.MultipartForm.File {
+			for _, f := range files {
+				names = append(names, f.Filename)
+				types = append(types, f.Header.Get("Content-Type"))
+			}
 		}
+		return names, types
 	}
-	return "", fmt.Errorf("no files found in multipart form for target: %s", target) // No files found but form is present
+	buf, ok := r.Context().Value(bodyBufferKey{}).([]byte)
+	if !ok || len(buf) == 0 {
+		return nil, nil
+	}
+	for _, boundary := range multipartBoundaries(r.Header.Get("Content-Type")) {
+		mr := multipart.NewReader(bytes.NewReader(buf), boundary)
+		for {
+			part, err := mr.NextRawPart()
+			if err != nil {
+				// io.EOF, or a body cut at the inspection window: keep what was read.
+				break
+			}
+			if fileNames, isFile := dispositionFileNames(part.Header.Get("Content-Disposition")); isFile {
+				names = append(names, fileNames...)
+				types = append(types, part.Header.Get("Content-Type"))
+			}
+		}
+		phpNames, phpTypes := phpUploads(buf, boundary)
+		names = append(names, phpNames...)
+		types = append(types, phpTypes...)
+	}
+	return names, types
 }
 
-// Helper function to extract MIME type from multipart form
-func (rve *RequestValueExtractor) extractFileMIMEType(r *http.Request, target string) (string, error) {
-	if r.MultipartForm == nil || r.MultipartForm.File == nil {
-		rve.logger.Debug("Multipart form file not found", zap.String("target", target))
-		return "", fmt.Errorf("multipart form file not found for target: %s", target)
-	}
-
-	for _, files := range r.MultipartForm.File {
-		if len(files) > 0 { // Check if files are present
-			return files[0].Header.Get("Content-Type"), nil // Return MIME type of the first file
+// asciiLower lowercases the ASCII letters of s and keeps every other byte, so
+// a position found in the result is the same position in s. strings.ToLower
+// does not keep the length: an invalid UTF-8 byte becomes U+FFFD (three bytes)
+// and some letters lowercase to a longer sequence, so a client could shift a
+// parameter away from where it was found, or past the end of the header.
+func asciiLower(s string) string {
+	b := []byte(s)
+	for i, c := range b {
+		if 'A' <= c && c <= 'Z' {
+			b[i] = c + ('a' - 'A')
 		}
 	}
-	return "", fmt.Errorf("no files found in multipart form for target: %s", target) // No files found even though form is present
+	return string(b)
 }
 
-// Helper function to extract dynamic header value
-func (rve *RequestValueExtractor) extractDynamicHeader(header http.Header, headerName, target string) (string, error) {
-	headerValue := header.Get(headerName)
-	if headerValue == "" {
+// maxMultipartBoundaries bounds how many boundaries one request body is read
+// with, so a Content-Type full of "boundary" cannot multiply the work without
+// limit.
+const maxMultipartBoundaries = 8
+
+// multipartBoundaries returns every boundary a backend may read a
+// multipart/form-data body with. Go's mime.ParseMediaType rejects a header
+// with two boundary parameters, a parameter without "=", or a boundary holding
+// "," or "@", and then no file was inspected. PHP 8.3 accepts all of them: it
+// takes the first "boundary" in the header, even inside a longer parameter
+// name, reads from the next "=" with any spaces, removes double quotes, and
+// otherwise ends the value at "," or ";". The boundary Go parses comes first,
+// then each occurrence read the way PHP reads it, and the body is read once
+// per distinct boundary. The body is an upload if Go or PHP reads its media
+// type as multipart/form-data.
+func multipartBoundaries(contentType string) []string {
+	mediaType, _, _ := strings.Cut(contentType, ";")
+	if asciiLower(strings.TrimSpace(mediaType)) != "multipart/form-data" && !phpIsFormData(contentType) {
+		return nil
+	}
+	var out []string
+	add := func(b string) {
+		if b != "" && len(out) < maxMultipartBoundaries && !slices.Contains(out, b) {
+			out = append(out, b)
+		}
+	}
+	if _, params, err := mime.ParseMediaType(contentType); err == nil {
+		add(params["boundary"])
+	}
+	lower := asciiLower(contentType)
+	for i := 0; len(out) < maxMultipartBoundaries; {
+		k := strings.Index(lower[i:], "boundary")
+		if k < 0 {
+			break
+		}
+		i += k + len("boundary")
+		eq := strings.IndexByte(contentType[i:], '=')
+		if eq < 0 {
+			break
+		}
+		v := contentType[i+eq+1:]
+		if strings.HasPrefix(v, `"`) {
+			v, _, _ = strings.Cut(v[1:], `"`)
+		} else if end := strings.IndexAny(v, ",;"); end >= 0 {
+			v = v[:end]
+		}
+		add(v)
+		add(strings.TrimSpace(v))
+	}
+	return out
+}
+
+// dispositionFileNames returns every file name a Content-Disposition header
+// carries, and whether it names a file at all. A strict parse gives the decoded
+// filename (and filename*); a lenient scan adds each filename= value as sent,
+// so a header the strict parser rejects, such as one with two filename
+// parameters, still has its names inspected.
+func dispositionFileNames(cd string) ([]string, bool) {
+	var names []string
+	isFile := false
+	if _, params, err := mime.ParseMediaType(cd); err == nil {
+		if v, ok := params["filename"]; ok {
+			names = append(names, v)
+			isFile = true
+		}
+	}
+	lower := asciiLower(cd)
+	for i := 0; ; {
+		k := strings.Index(lower[i:], "filename")
+		if k < 0 {
+			break
+		}
+		i += k + len("filename")
+		rest := strings.TrimLeft(cd[i:], "* \t")
+		if !strings.HasPrefix(rest, "=") {
+			continue
+		}
+		rest = strings.TrimLeft(rest[1:], " \t")
+		var v string
+		// PHP removes single quotes as well as double quotes.
+		if q := rest[:min(1, len(rest))]; q == `"` || q == "'" {
+			end := strings.IndexByte(rest[1:], q[0])
+			if end < 0 {
+				v = rest[1:]
+			} else {
+				v = rest[1 : 1+end]
+			}
+		} else {
+			v, _, _ = strings.Cut(rest, ";")
+			v = strings.TrimSpace(v)
+		}
+		names = append(names, v)
+		isFile = true
+	}
+	return names, isFile
+}
+
+// Helper function to extract the name of every uploaded file. The first is the
+// primary value; each further file name is a value too.
+func (rve *RequestValueExtractor) extractFileName(r *http.Request, target string) (string, []string, error) {
+	names, _ := uploadedFiles(r)
+	tv := targetValues{}
+	for _, n := range names {
+		tv.add(n)
+	}
+	if len(tv.values) == 0 {
+		rve.logger.Debug("No uploaded file name found", zap.String("target", target))
+		return "", nil, fmt.Errorf("no files found in multipart form for target: %s", target)
+	}
+	return tv.result()
+}
+
+// Helper function to extract the Content-Type of every uploaded file.
+func (rve *RequestValueExtractor) extractFileMIMEType(r *http.Request, target string) (string, []string, error) {
+	_, types := uploadedFiles(r)
+	tv := targetValues{}
+	for _, t := range types {
+		tv.add(t)
+	}
+	if len(tv.values) == 0 {
+		rve.logger.Debug("No uploaded file Content-Type found", zap.String("target", target))
+		return "", nil, fmt.Errorf("no files found in multipart form for target: %s", target)
+	}
+	return tv.result()
+}
+
+// targetValuesScanLimit is how many values targetValues deduplicates by a
+// linear scan before it switches to a set.
+const targetValuesScanLimit = 16
+
+// targetValues collects the distinct non-empty values of a target in order.
+// Every value is kept and later tested on its own: joining values would let
+// an anchored pattern such as ^admin$ miss the one a backend reads. The values
+// together are at most about twice as long as the part of the request they
+// come from (a header adds its joined lines), and deduplication uses a set
+// past targetValuesScanLimit values, so collecting and testing them costs time
+// linear in the size of the request.
+type targetValues struct {
+	values []string
+	seen   map[string]struct{}
+}
+
+func (tv *targetValues) add(v string) {
+	if v == "" {
+		return
+	}
+	if tv.seen != nil {
+		if _, dup := tv.seen[v]; dup {
+			return
+		}
+		tv.seen[v] = struct{}{}
+		tv.values = append(tv.values, v)
+		return
+	}
+	for _, have := range tv.values {
+		if have == v {
+			return
+		}
+	}
+	tv.values = append(tv.values, v)
+	if len(tv.values) > targetValuesScanLimit {
+		tv.seen = make(map[string]struct{}, 2*len(tv.values))
+		for _, have := range tv.values {
+			tv.seen[have] = struct{}{}
+		}
+	}
+}
+
+// result returns the primary value and the rest, or errExtractTargetAbsent
+// when there is none. extra is nil for a single value.
+func (tv *targetValues) result() (string, []string, error) {
+	values := tv.values
+	switch len(values) {
+	case 0:
+		return "", nil, errExtractTargetAbsent
+	case 1:
+		return values[0], nil, nil
+	default:
+		return values[0], values[1:], nil
+	}
+}
+
+// cgiHeaderNameEqual reports whether two header names reach a CGI or FastCGI
+// application as the same variable: the name is upper-cased and "-" becomes
+// "_" (Caddy's php_fastcgi does this, as does nginx), so "X_Original_URL" and
+// "X-Original-URL" both arrive as HTTP_X_ORIGINAL_URL. Comparison is ASCII
+// only and does not allocate.
+func cgiHeaderNameEqual(a, b string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := 0; i < len(a); i++ {
+		x, y := a[i], b[i]
+		if x >= 'a' && x <= 'z' {
+			x -= 'a' - 'A'
+		}
+		if y >= 'a' && y <= 'z' {
+			y -= 'a' - 'A'
+		}
+		if x == '-' {
+			x = '_'
+		}
+		if y == '-' {
+			y = '_'
+		}
+		if x != y {
+			return false
+		}
+	}
+	return true
+}
+
+// Helper function to extract dynamic header value.
+//
+// The primary value is the first line of the header, as r.Header.Get returns
+// it. Every further line of the same header is also a value, and so is every
+// line of a header whose name only differs in case or in "-" against "_": Go
+// keeps "X_Forwarded_Host" apart from "X-Forwarded-Host", but a CGI or FastCGI
+// backend sees both as one variable. When a header has more than one line, the
+// lines joined with ", " are a value too, the way Caddy's FastCGI transport
+// and most frameworks combine them.
+func (rve *RequestValueExtractor) extractDynamicHeader(header http.Header, headerName, target string) (string, []string, error) {
+	tv := targetValues{}
+	lines := header.Values(headerName)
+	for _, v := range lines {
+		tv.add(v)
+	}
+	canonical := http.CanonicalHeaderKey(headerName)
+	var names []string
+	for name := range header {
+		if name != canonical && cgiHeaderNameEqual(name, headerName) {
+			names = append(names, name)
+		}
+	}
+	// Sorted, so the joined value does not depend on map order.
+	slices.Sort(names)
+	var other []string
+	for _, name := range names {
+		other = append(other, header[name]...)
+	}
+	for _, v := range other {
+		tv.add(v)
+	}
+	if len(lines)+len(other) > 1 {
+		tv.add(strings.Join(append(lines[:len(lines):len(lines)], other...), ", "))
+	}
+	if len(tv.values) == 0 {
 		rve.logger.Debug("Header not found", zap.String("header", headerName), zap.String("target", target))
-		return "", errExtractTargetAbsent
 	}
-	return headerValue, nil
+	return tv.result()
 }
 
-// Helper function to extract dynamic response header value (for phase 3)
-func (rve *RequestValueExtractor) extractDynamicResponseHeader(header http.Header, headerName, target string) (string, error) {
+// Helper function to extract dynamic response header value (for phase 3). Every
+// line of the header is a value; the first is the primary value.
+func (rve *RequestValueExtractor) extractDynamicResponseHeader(header http.Header, headerName, target string) (string, []string, error) {
 	if header == nil {
-		return "", errExtractTargetNotHere
+		return "", nil, errExtractTargetNotHere
 	}
-	headerValue := header.Get(headerName)
-	if headerValue == "" {
+	tv := targetValues{}
+	for _, v := range header.Values(headerName) {
+		tv.add(v)
+	}
+	if len(tv.values) == 0 {
 		rve.logger.Debug("Response header not found", zap.String("header", headerName), zap.String("target", target))
-		return "", errExtractTargetAbsent
 	}
-	return headerValue, nil
+	return tv.result()
 }
 
-// Helper function to extract dynamic cookie value
-func (rve *RequestValueExtractor) extractDynamicCookie(r *http.Request, cookieName string, target string) (string, error) {
-	cookie, err := r.Cookie(cookieName)
-	if err != nil {
-		rve.logger.Debug("Cookie not found", zap.String("cookie", cookieName), zap.String("target", target))
-		return "", errExtractTargetAbsent
+// rawCookiePairs returns every "name=value" pair of the request's Cookie header
+// lines as the client sent it. Each line is split on ";" and each pair is
+// trimmed the way Go's parser trims it: ASCII white space at both ends, the
+// value itself untouched. Lenient backends such as PHP keep pairs that Go's
+// strict parser drops, such as a value with a double quote or a backslash, a
+// name with characters a cookie name may not contain, or more cookies than Go
+// accepts, so the WAF must see them too.
+//
+// A quoted value can also hold a ";": Python's http.cookies reads a="x;y" as
+// one cookie whose value is x;y, where a split on ";" yields a="x and y". So a
+// line with a double quote is split a second time, honouring the quotes, and
+// every pair of that split which holds a ";" is returned after the line's
+// other pairs.
+func rawCookiePairs(h http.Header) []string {
+	lines := h["Cookie"]
+	if len(lines) == 0 {
+		return nil
 	}
-	return cookie.Value, nil
+	var pairs []string
+	for _, line := range lines {
+		for rest := line; rest != ""; {
+			var part string
+			part, rest, _ = strings.Cut(rest, ";")
+			if part = textproto.TrimString(part); part != "" {
+				pairs = append(pairs, part)
+			}
+		}
+		if strings.IndexByte(line, '"') >= 0 {
+			pairs = appendQuotedCookiePairs(pairs, line)
+		}
+	}
+	return pairs
+}
+
+// appendQuotedCookiePairs splits a Cookie line the way Python's http.cookies
+// does and appends the pairs that hold a ";", the only ones a plain split on
+// ";" does not already return. As there, a value is quoted only when it starts
+// with a double quote (after "=" and optional blanks) that is closed later on,
+// and a backslash escapes the next byte inside it; a quote anywhere else is an
+// ordinary byte, so it cannot join two cookies into one value.
+func appendQuotedCookiePairs(pairs []string, line string) []string {
+	for start := 0; start < len(line); {
+		end := start
+		for end < len(line) && line[end] != '=' && line[end] != ';' {
+			end++
+		}
+		if end < len(line) && line[end] == '=' {
+			if closed := quotedValueEnd(line, end+1); closed > 0 {
+				end = closed
+			}
+		}
+		for end < len(line) && line[end] != ';' {
+			end++
+		}
+		if part := textproto.TrimString(line[start:end]); strings.IndexByte(part, ';') >= 0 {
+			pairs = append(pairs, part)
+		}
+		start = end + 1
+	}
+	return pairs
+}
+
+// quotedValueEnd returns the index just past the closing quote of a quoted
+// value that starts at i (after optional blanks), or 0 when the value there is
+// not a closed quoted string.
+func quotedValueEnd(line string, i int) int {
+	for i < len(line) && (line[i] == ' ' || line[i] == '\t') {
+		i++
+	}
+	if i >= len(line) || line[i] != '"' {
+		return 0
+	}
+	for i++; i < len(line); i++ {
+		switch line[i] {
+		case '\\':
+			i++
+		case '"':
+			return i + 1
+		}
+	}
+	return 0
+}
+
+// phpNameReplacer maps the bytes PHP replaces in a request variable name.
+var phpNameReplacer = strings.NewReplacer(".", "_", " ", "_")
+
+// phpVarName returns the name PHP registers a request variable under: leading
+// spaces are dropped, an array suffix ("name[...]") is cut, and "." and " "
+// become "_". A rule on "a_b" must also see "a.b" and "a b", and a rule on "id"
+// must see "id[]".
+func phpVarName(name string) string {
+	name = strings.TrimLeft(name, " ")
+	if i := strings.IndexByte(name, '['); i > 0 {
+		name = name[:i]
+	}
+	if strings.ContainsAny(name, ". ") {
+		name = phpNameReplacer.Replace(name)
+	}
+	return name
+}
+
+// requestVarNameMatches reports whether a raw (still percent-encoded) cookie or
+// parameter name names the variable a rule asks for, as the name itself, as
+// its percent-decoded form, or as the variable PHP registers it under, in any
+// letter case: ASP.NET Core looks up query keys and cookie names ignoring case,
+// so "ID=" and "Id=" are what it returns for "id".
+func requestVarNameMatches(rawName, want string) bool {
+	if strings.EqualFold(rawName, want) {
+		return true
+	}
+	decoded := percentDecodeOnce(rawName, true)
+	return strings.EqualFold(decoded, want) || strings.EqualFold(phpVarName(decoded), want)
+}
+
+// Helper function to extract dynamic cookie value. The primary value is the one
+// Go's parser returns for the name; every other value a cookie of that name
+// carries in the raw header (a duplicate, a quoted or otherwise invalid value,
+// a percent-encoded or PHP-mangled name, a quoted value holding a ";") is a
+// value too, as sent and, when quoted, without its quotes.
+func (rve *RequestValueExtractor) extractDynamicCookie(r *http.Request, cookieName string, target string) (string, []string, error) {
+	tv := targetValues{}
+	if cookie, err := r.Cookie(cookieName); err == nil {
+		// Kept even when empty: an empty cookie has always been a value.
+		tv.values = append(tv.values, cookie.Value)
+	}
+	for _, pair := range rawCookiePairs(r.Header) {
+		name, value, _ := strings.Cut(pair, "=")
+		if requestVarNameMatches(textproto.TrimString(name), cookieName) {
+			tv.add(value)
+			tv.add(unquoteCookieValue(value))
+		}
+	}
+	if len(tv.values) == 0 {
+		rve.logger.Debug("Cookie not found", zap.String("cookie", cookieName), zap.String("target", target))
+		return "", nil, errExtractTargetAbsent
+	}
+	return tv.result()
 }
 
 // Helper function to extract URL parameter value
-func (rve *RequestValueExtractor) extractURLParam(url *url.URL, paramName string, target string) (string, error) {
-	// Clean up the paramName by removing any potential remaining prefix
-	// This is critical for handling cases where the origTarget trimming didn't fully work
-	cleanParamName := strings.TrimPrefix(paramName, "url_param:")
-
-	paramValue := url.Query().Get(cleanParamName)
-	if paramValue == "" {
+//
+// The primary value is the one r.URL.Query().Get returns. Every other value of
+// the parameter is a value too: a repeated parameter (PHP reads the last
+// one, Go the first), an array form ("id[]="), a PHP-mangled name, and a
+// pair that Go's strict query parser drops because it holds a ";" or an
+// invalid percent escape, which lenient backends keep. Values are
+// percent-decoded once and leniently, so a malformed escape stays literal.
+func (rve *RequestValueExtractor) extractURLParam(u *url.URL, paramName string, target string) (string, []string, error) {
+	tv := targetValues{}
+	for _, v := range u.Query()[paramName] {
+		tv.add(v)
+	}
+	consider := func(pair string) {
+		name, value, _ := strings.Cut(pair, "=")
+		if requestVarNameMatches(name, paramName) {
+			tv.add(percentDecodeOnce(value, true))
+		}
+	}
+	for rest := u.RawQuery; rest != ""; {
+		var pair string
+		pair, rest, _ = strings.Cut(rest, "&")
+		consider(pair)
+		// Some backends also split on ";". Go drops such a pair whole.
+		if strings.IndexByte(pair, ';') >= 0 {
+			for _, sub := range strings.Split(pair, ";") {
+				consider(sub)
+			}
+		}
+	}
+	if len(tv.values) == 0 {
 		rve.logger.Debug("URL parameter not found",
 			zap.String("parameter", paramName),
-			zap.String("clean_parameter", cleanParamName),
 			zap.String("target", target),
-			zap.String("available_params", url.RawQuery)) // Log available params for debugging
-		return "", fmt.Errorf("url parameter '%s' not found for target: %s", paramName, target)
+			zap.String("available_params", u.RawQuery)) // Log available params for debugging
+		return "", nil, fmt.Errorf("url parameter '%s' not found for target: %s", paramName, target)
 	}
-	return paramValue, nil
+	return tv.result()
 }
 
 // Helper function to extract value for JSON Path
@@ -502,17 +1003,65 @@ func valueLooksSensitive(value string) bool {
 	return false
 }
 
-// Helper function to extract all cookies
-func (rve *RequestValueExtractor) extractAllCookies(cookies []*http.Cookie, logMessage string, target string) (string, error) {
-	if len(cookies) == 0 {
+// unquoteCookieValue strips the double quotes around a cookie value, as Go's
+// parser does before it returns the value.
+func unquoteCookieValue(v string) string {
+	if len(v) > 1 && v[0] == '"' && v[len(v)-1] == '"' {
+		return v[1 : len(v)-1]
+	}
+	return v
+}
+
+// rawPairIsParsed reports whether a raw "name=value" pair is the cookie Go
+// returned, compared without allocating.
+func rawPairIsParsed(pair string, c *http.Cookie) bool {
+	name, value, _ := strings.Cut(pair, "=")
+	// Go trims the name but not the value ("a= b" is the cookie a with value " b").
+	return textproto.TrimString(name) == c.Name && unquoteCookieValue(value) == c.Value
+}
+
+// Helper function to extract all cookies.
+//
+// The primary value is the cookies Go's parser accepts, serialised as
+// "name=value; name=value" as before. Go drops a cookie it considers invalid (a
+// double quote or backslash in the value, a byte outside ASCII, a name with a
+// character a token may not hold) and returns no cookie at all past its count
+// limit, but the raw header still reaches the backend and lenient backends
+// keep those cookies. Every raw pair Go did not return is therefore a value of
+// its own, "name=value" as sent. Each pair is tested alone, as ModSecurity tests
+// each cookie, so the ";" between two cookies can never complete a pattern.
+func (rve *RequestValueExtractor) extractAllCookies(r *http.Request, logMessage string, target string) (string, []string, error) {
+	cookies := r.Cookies()
+	raw := rawCookiePairs(r.Header)
+	tv := targetValues{}
+	if len(cookies) > 0 {
+		var b strings.Builder
+		for i, cookie := range cookies {
+			if i > 0 {
+				b.WriteString("; ")
+			}
+			b.WriteString(cookie.Name)
+			b.WriteByte('=')
+			b.WriteString(cookie.Value)
+		}
+		tv.values = append(tv.values, b.String())
+	}
+	// Go returns the cookies it accepts in the order they were sent, so the
+	// parsed list is a subsequence of the raw pairs and one pass finds the
+	// pairs it left out.
+	j := 0
+	for _, pair := range raw {
+		if j < len(cookies) && rawPairIsParsed(pair, cookies[j]) {
+			j++
+			continue
+		}
+		tv.add(pair)
+	}
+	if len(tv.values) == 0 {
 		rve.logger.Debug(logMessage, zap.String("target", target))
-		return "", fmt.Errorf("%s for target: %s", logMessage, target)
+		return "", nil, fmt.Errorf("%s for target: %s", logMessage, target)
 	}
-	cookieStrings := make([]string, 0)
-	for _, cookie := range cookies {
-		cookieStrings = append(cookieStrings, fmt.Sprintf("%s=%s", cookie.Name, cookie.Value))
-	}
-	return strings.Join(cookieStrings, "; "), nil
+	return tv.result()
 }
 
 // Helper function for JSON path extraction

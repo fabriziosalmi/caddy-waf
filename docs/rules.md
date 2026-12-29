@@ -78,41 +78,43 @@ Within a phase, rules are sorted by descending `priority`, then evaluated in ord
 
 Defined in [`request.go`](https://github.com/fabriziosalmi/caddy-waf/blob/main/request.go). Names are matched case-insensitively unless noted otherwise.
 
-ModSecurity/CRS target names are accepted as aliases: `REQUEST_HEADERS`→`HEADERS`, `REQUEST_COOKIES`→`COOKIES`, `QUERY_STRING`→`ARGS`, `REQUEST_URI`→`URI`, `REQUEST_BODY`→`BODY`, `REQUEST_FILENAME`→`PATH`.
+ModSecurity/CRS target names are accepted as aliases: `REQUEST_HEADERS`→`HEADERS`, `REQUEST_COOKIES`→`COOKIES`, `QUERY_STRING`→`ARGS`, `REQUEST_URI`→`URI`, `REQUEST_BODY`→`BODY`, `REQUEST_FILENAME`→`PATH`, `REMOTE_ADDR`→`REMOTE_IP`, and the prefixes `REQUEST_HEADERS:<name>`→`HEADERS:<name>` and `REQUEST_COOKIES:<name>`→`COOKIES:<name>`. An alias gets the same default transformations as its target.
 
 ### Static targets
 
 | Target | Source |
 |---|---|
 | `METHOD` | `r.Method` |
-| `REMOTE_IP` | `r.RemoteAddr` (host:port form) |
+| `REMOTE_IP` | The resolved client IP, a bare IP with no port (see [Client IP](/client-ip)). |
 | `PROTOCOL` | `r.Proto` |
 | `HOST` | `r.Host` |
 | `URI` | `r.URL.RequestURI()` |
 | `URL` | `r.URL.String()` |
 | `PATH` | `r.URL.Path` |
 | `ARGS` | `r.URL.RawQuery` |
-| `USER_AGENT` | `r.UserAgent()` |
-| `CONTENT_TYPE` | `r.Header.Get("Content-Type")` |
+| `USER_AGENT` | Every line of the `User-Agent` header, first `r.UserAgent()`, as `HEADERS:User-Agent`. An absent header is the empty value. |
+| `CONTENT_TYPE` | Every line of the `Content-Type` header, first `r.Header.Get("Content-Type")`, as `HEADERS:Content-Type`. |
 | `BODY` | Request body, read through `io.LimitReader(MaxRequestBodySize)` and re-attached so downstream handlers still see the full body. |
 | `HEADERS` | All request headers serialised as `Name: v1,v2; Name: v…`. |
-| `COOKIES` | All request cookies serialised as `name=value; name=value`. |
-| `FILE_NAME` | First file name from `r.MultipartForm`. |
-| `FILE_MIME_TYPE` | First file Content-Type from `r.MultipartForm`. |
+| `COOKIES` | The cookies Go parses, serialised as `name=value; name=value`. Every cookie of the raw `Cookie` header that Go drops or alters (a quote, backslash or non-ASCII byte in the value, an invalid name, more than 3000 cookies) is tested as well, each one alone as `name=value`, because lenient backends such as PHP still read it. A quoted value that holds a `;` (`a="x;y"`, one cookie for Python's `http.cookies`) is also tested whole. |
+| `FILE_NAME` | The file name of every file of a `multipart/form-data` request, as the client sent it in `Content-Disposition` (directories are kept, so `../shell.php` stays visible), including every `filename=` and `filename*=` parameter of the part, with double or single quotes removed. The body is read twice: the way Go's parser reads it, and the way PHP 8.3 reads it (`main/rfc1867.c`), so a file PHP would store is seen even when Go rejects the `Content-Type` or the body. PHP takes the media type up to `;`, `,` or a space, the first `boundary` in the header up to `,` or `;`, backslash escapes in quoted names, a header line without `:` as part of the header before it, and goes on reading after a malformed line. Other backends parse uploads in their own ways, and FILE_NAME does not follow each of them. Read from the buffered body, so only the part of the body within `max_request_body_size` is read. |
+| `FILE_MIME_TYPE` | The `Content-Type` of every file of a `multipart/form-data` request, read the same way. |
 | `RESPONSE_HEADERS` | All response headers (Phase 3 only). |
 | `RESPONSE_BODY` | Response body captured by the response recorder (Phase 4 only). |
 
 ### Dynamic targets
 
-These accept an argument after the colon. Parameter and header names are case-sensitive in the value passed to lookup, but the prefix is matched case-insensitively.
+These accept an argument after the colon. The prefix is matched case-insensitively (`headers:`, `Cookies:` and `url_param:` work); the argument keeps its case.
+
+A dynamic target can carry more than one value. The rule is tested against the first value, which is what the target has always returned, and then against each further value; it matches once if any value matches. Every distinct value is tested on its own, so an anchored pattern such as `^admin$` also matches the last of a thousand values; identical repeats are tested once. The cost grows linearly with the size of the request, as it does for `BODY`.
 
 | Target | Source |
 |---|---|
-| `HEADERS:<name>` | `r.Header.Get("<name>")` |
-| `COOKIES:<name>` | `r.Cookie("<name>")` |
-| `URL_PARAM:<name>` | `r.URL.Query().Get("<name>")` |
+| `HEADERS:<name>` | Every line of the header, first `r.Header.Get("<name>")`. Also every line of a header whose name differs only in case or in `-` against `_` (`X_Forwarded_Host`), which a CGI or FastCGI backend reads as the same variable, and, with several lines, the lines joined with `, `. |
+| `COOKIES:<name>` | Every value of the cookie, first `r.Cookie("<name>")`. Also a duplicate, a value Go rejects (as sent and, when quoted, without its quotes), and a cookie whose name only matches after percent-decoding or as PHP registers it (`a.b` and `a b` as `a_b`, `name[x]` as `name`). The name matches in any letter case (`SESSION`, `Session`), as ASP.NET Core looks cookies up. |
+| `URL_PARAM:<name>` | Every value of the parameter, first `r.URL.Query().Get("<name>")`. Also a repeated parameter (PHP reads the last), the array form `name[]`, a PHP-mangled name, the name in any other letter case (`ID`, `Id`: ASP.NET Core looks query keys up ignoring case), and a pair Go's parser drops because it holds `;` or an invalid percent escape. Values are percent-decoded once and leniently. |
 | `JSON_PATH:<dotted.path>` | Reads the body, parses as JSON, and walks the dotted path (numeric segments are array indices). |
-| `RESPONSE_HEADERS:<name>` | `w.Header().Get("<name>")` (Phase 3 only). |
+| `RESPONSE_HEADERS:<name>` | Every line of the response header, first `w.Header().Get("<name>")` (Phase 3 only). |
 
 ### Multiple targets in one rule
 
@@ -143,7 +145,9 @@ regex (the second pass runs only when normalization actually changed the value).
 ### Default chain
 
 When a rule does not set `transformations`, the raw request targets `ARGS`,
-`URI`, `URL` and `BODY` get a conservative default chain:
+`URI`, `URL`, `BODY` and `COOKIES` (also `COOKIES:<name>`, and the aliases of all
+of them) get a conservative default chain. Cookies are in it because backends
+such as PHP percent-decode cookie values:
 
 1. `urlDecode` — single-pass percent-decode. `+` becomes a space in query/body
    context; in the path portion of `URI`/`URL` it stays literal.
@@ -189,8 +193,8 @@ Decoding is **single-pass by design**: `%2555` decodes to the literal `%55`,
 not to `U`. This is correct — an application that decodes once also sees `%55` —
 so double-encoding is not "caught" because it is not an attack against a
 single-decoding backend. `%uXXXX` (IIS/.NET Unicode) and overlong UTF-8 are not
-decoded by the current pipeline. Cookie and header targets are not normalized by
-default; add `transformations` to a rule that needs it.
+decoded by the current pipeline. Header targets are not normalized by default;
+add `transformations` to a rule that needs it.
 
 ## How a match becomes a block
 

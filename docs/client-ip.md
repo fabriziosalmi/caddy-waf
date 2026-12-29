@@ -40,7 +40,7 @@ If the peer is **not** trusted, forwarding headers are ignored entirely — head
 | GeoIP country filter | Resolved client IP |
 | ASN blocking | Resolved client IP |
 | `REMOTE_IP` rule target | Resolved client IP (a bare IP, no port) |
-| IP blacklist | Peer **plus every** `X-Forwarded-For` hop (unchanged) |
+| IP blacklist | Peer **plus every** hop of **every** `X-Forwarded-For` line (a proxy such as HAProxy appends the client as a new line) |
 | IP whitelist | Peer **only**, never a forwarding header |
 
 The last two are deliberate asymmetries. The **blacklist** checks every hop because for *blocking*, consulting more addresses can only ever block more, never less. The **whitelist** uses only the peer because for *allowing*, honouring a client-supplied header would let anyone exempt themselves — see [IP whitelist](/configuration#ip-whitelist).

@@ -91,7 +91,7 @@ The full list is the `directiveHandlers` map in [`config.go`](https://github.com
 | `metrics_endpoint` | `<path>` | unset | URL path for the JSON metrics document (must start with `/`). When unset, no metrics endpoint is exposed. |
 | `metrics_allow_from` | `<entry> [<entry> …]` | unset (no restriction) | IP/CIDR allow-list (or the token `private_ranges`) restricting who may reach the dashboard, metrics, and Prometheus endpoints. When unset there is no built-in restriction — protect them with Caddy auth or an internal listener as before. Repeatable. |
 | `prometheus_endpoint` | `<path>` | unset | URL path serving the WAF counters and a request-duration histogram in the **Prometheus** text exposition format (must start with `/`). Scrape it directly — no exporter needed. See [Prometheus](/prometheus). |
-| `log_path` | `<file>` | `debug.json` (Caddyfile) / `log.json` (Provision fallback) | File path for the JSON log sink. The middleware always writes to stdout in addition. |
+| `log_path` | `<file>` | `debug.json` (Caddyfile) / `log.json` (Provision fallback) | File path for the JSON log sink. The middleware always writes to stdout in addition. If the file cannot be opened, the WAF logs to stdout only, at Error, and stays fully active. |
 | `log_severity` | `debug` \| `info` \| `warn` \| `error` | `info` | Minimum log level for the WAF logger. |
 | `log_json` | _(no args)_ | off | Enable JSON-formatted logs. Sets the `LogJSON` boolean to `true`. |
 | `log_buffer` | `<positive int>` | `1000` | Capacity of the asynchronous log channel. When full, logs fall back to synchronous emission. |

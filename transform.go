@@ -194,14 +194,26 @@ func htmlEntityDecodeOnce(s string) string {
 // and BODY is the raw body. They get the default transformation chain when a
 // rule does not specify its own. PATH and ARGS:name are already decoded by Go
 // and are left alone by the default.
+//
+// COOKIES is here because cookie values are percent-decoded by common backends
+// (PHP decodes every cookie value, though not the names), so "%24%28id%29" reaches the
+// application as "$(id)"; without the default chain a cookie rule only saw the
+// encoded form.
 var rawRequestTargets = map[string]bool{
-	"ARGS": true, "URI": true, "URL": true, "BODY": true,
+	"ARGS": true, "URI": true, "URL": true, "BODY": true, "COOKIES": true,
 }
 
+// baseTarget returns the canonical target name without its ":argument". The
+// ModSecurity/CRS aliases resolve to their canonical name, so QUERY_STRING gets
+// the same default chain and decoding context as ARGS, and REQUEST_COOKIES the
+// same as COOKIES.
 func baseTarget(target string) string {
 	t := strings.ToUpper(strings.TrimSpace(target))
 	if i := strings.IndexByte(t, ':'); i >= 0 {
-		return t[:i]
+		t = t[:i]
+	}
+	if canon, ok := targetAliases[t]; ok {
+		return canon
 	}
 	return t
 }

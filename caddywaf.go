@@ -160,20 +160,23 @@ func (m *Middleware) Provision(ctx caddy.Context) error {
 	fileCfg.EncoderConfig.EncodeLevel = zapcore.CapitalLevelEncoder
 	fileEncoder := zapcore.NewJSONEncoder(fileCfg.EncoderConfig)
 
+	// A log file that cannot be opened must only cost the file copy of the log.
+	// Provisioning used to return here, before the rules, blacklists, rate
+	// limiter and GeoIP were set up, so Caddy started with a WAF that blocked
+	// nothing; the default relative path makes that the normal case for a
+	// service user without a writable working directory.
+	consoleCore := zapcore.NewCore(consoleEncoder, consoleSync, logLevel)
 	fileSync, err := os.OpenFile(m.LogFilePath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
 	if err != nil {
-		m.logger.Warn("Failed to open log file, logging only to console", zap.String("path", m.LogFilePath), zap.Error(err))
-		m.logger = zap.New(zapcore.NewCore(consoleEncoder, consoleSync, logLevel))
-		return nil
+		m.logger = zap.New(consoleCore)
+		m.logger.Error("Failed to open log file; the WAF stays active and logs to the console only",
+			zap.String("path", m.LogFilePath), zap.Error(err))
+	} else {
+		m.logger = zap.New(zapcore.NewTee(
+			consoleCore,
+			zapcore.NewCore(fileEncoder, zapcore.AddSync(fileSync), logLevel),
+		))
 	}
-
-	// Create a multi-core logger for both console and file
-	core := zapcore.NewTee(
-		zapcore.NewCore(consoleEncoder, consoleSync, logLevel),
-		zapcore.NewCore(fileEncoder, zapcore.AddSync(fileSync), logLevel),
-	)
-
-	m.logger = zap.New(core)
 	m.logger.Info("Provisioning WAF middleware",
 		zap.String("log_level", m.LogSeverity),
 		zap.String("log_path", m.LogFilePath),
@@ -844,8 +847,8 @@ func (m *Middleware) handleMetricsRequest(w http.ResponseWriter, r *http.Request
 
 // ==================== Utility Functions ====================
 
-func (m *Middleware) extractValue(target string, r *http.Request, w http.ResponseWriter) (string, error) {
-	return m.requestValueExtractor.ExtractValue(target, r, w)
+func (m *Middleware) extractValues(target string, r *http.Request, w http.ResponseWriter) (string, []string, error) {
+	return m.requestValueExtractor.ExtractValues(target, r, w)
 }
 
 // ==================== Unimplemented Functions ====================

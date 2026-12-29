@@ -46,9 +46,24 @@ body scanned by many phase-2/3 rules is proportionally more work. This is a
 capacity/tuning concern, not a ReDoS one, and the lever is **request size**:
 
 - **`max_request_body_size`** (default **10 MB**) caps the body handed to the
-  matchers. Lower it if your endpoints never receive large bodies.
+  matchers. Lower it if your endpoints never receive large bodies; with
+  `block_oversize_request_body` on, a larger body is then refused instead of
+  forwarded with an uninspected tail.
 - **`max_response_body_size`** does the same for response-phase rules.
 - Request line and header sizes are bounded by Caddy's HTTP server limits.
+
+How much work that is, measured for one `application/x-www-form-urlencoded`
+POST on an Apple M4 Pro (Go 1.27, one core, in-process):
+
+| Rules loaded | 1 MB body | 10 MB body (the default limit) |
+|---|---|---|
+| `rules.json` | 0.43 s | 4.2 s |
+| `rules.json` + `rules/crs/crs-pl1.json` | 3.6 s | 37 s |
+
+So with the CRS bundle and the default limit, a client that sends a 10 MB
+body costs about half a minute of CPU per request. On a server that does not
+need such bodies, set `max_request_body_size` to what the application accepts
+(1 MB cuts the worst case tenfold).
 
 A per-match timeout was considered and deliberately **not** added: with RE2 the
 worst case is already linear and the input is already size-bounded, so a timeout
@@ -76,9 +91,16 @@ Startup is **fail-closed** for anything that would leave the WAF misconfigured:
 Two things are tolerated at startup so a single typo doesn't take the server
 down: a **single rule with an uncompilable regex** or an invalid field is
 skipped (logged) and the rest of the file loads; a **malformed line in a
-blacklist file** is skipped. Across *multiple* rule files, a file that fails
-while another still yields rules lets startup proceed with the good ones (logged
-at Error) — so review the logs after a deploy.
+blacklist file** is skipped. With several rule files, a file that cannot be
+loaded at all refuses startup, even when the others load: the WAF does not come
+up with a partial rule set.
+
+A **log file that cannot be opened** (`log_path`, or the default relative `debug.json` of the Caddyfile and
+`log.json` of a JSON config, in a working directory the Caddy user cannot
+write) does not block startup and does
+not weaken the WAF: it logs to the console only, at Error, and every rule,
+blacklist and filter is set up as usual. Up to v0.4.19 Provision stopped at that
+point and Caddy served requests with no rules, blacklists, rate limit or GeoIP.
 
 A **missing GeoIP database does not block startup**: the country/ASN filter is
 left active but with no reader, which matters at request time — see below.
