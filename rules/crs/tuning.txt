@@ -16,4 +16,4 @@
 # Paranoia level 2. Only structural artifacts are tuned here; the PL2 SQLi rules
 # (942xxx) are left as CRS ships them and TestCRSPL2BenignCorpusPinned records
 # which benign requests they block against a raw JSON/YAML body.
-932236 remove               # 2-3 char commands after a separator (id, ls, ...): the raw query string and joined cookie list put "&id=" / "; id=" in front of every parameter named id, so ordinary ?page=2&id=42 traffic blocks
+932236 remove               # 2-3 char commands after a separator (id, ls, ...): the raw query string puts "&id=" in front of every parameter named id, and each COOKIES value starts with its name, so ordinary ?page=2&id=42 traffic and a cookie named id block

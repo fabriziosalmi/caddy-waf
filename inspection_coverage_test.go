@@ -295,8 +295,9 @@ func TestExtractValuesKeepsThePrimaryValueAndAddsTheRest(t *testing.T) {
 
 	primary, extra, err = rve.ExtractValues("COOKIES", req, nil)
 	require.NoError(t, err)
-	assert.Equal(t, "a=1; a=2; b=q", primary, "Go's parse, as before")
-	assert.Equal(t, []string{`bad=x"y`, `c=\z`}, extra, "each cookie Go dropped, alone and as sent")
+	assert.Equal(t, "a=1", primary, "the first cookie Go returns")
+	assert.Equal(t, []string{"a=2", "b=q", `bad=x"y`, `c=\z`}, extra,
+		"every other cookie Go returns, then each cookie Go dropped, alone and as sent")
 
 	w := httptest.NewRecorder()
 	w.Header().Add("X-Resp", "one")
@@ -309,7 +310,7 @@ func TestExtractValuesKeepsThePrimaryValueAndAddsTheRest(t *testing.T) {
 	plain := httptest.NewRequest(http.MethodGet, "/page?id=1", nil)
 	plain.Header.Set("User-Agent", "Mozilla/5.0")
 	plain.Header.Set("Cookie", `session=abc; theme=dark; q="quoted"`)
-	for _, target := range []string{"URL_PARAM:id", "HEADERS:User-Agent", "COOKIES", "COOKIES:session", "ARGS", "HEADERS"} {
+	for _, target := range []string{"URL_PARAM:id", "HEADERS:User-Agent", "COOKIES:session", "ARGS", "HEADERS"} {
 		_, extra, err := rve.ExtractValues(target, plain, nil)
 		require.NoError(t, err, target)
 		assert.Nil(t, extra, "%s: a single-value request has no extra values", target)
@@ -372,7 +373,10 @@ func TestEveryValueIsTestedAlone(t *testing.T) {
 // (rules.json, crs-pl1.json, anomaly_threshold 5, log_scores_block) on ordinary
 // cookies. A quoted cookie value is legal, and two of them must not let the ";"
 // between them complete a CRS pattern (942540) the way one serialised string
-// did.
+// did. Segment's analytics.js stores its ids with percent-encoded quotes, which
+// Go keeps and the CRS decodes: joined, the two ajs_ cookies read
+// "user-42"; ajs_anonymous_id= and were blocked. A quote and a ";" inside one
+// cookie are still blocked.
 func TestBundledRulesDoNotBlockOrdinaryCookies(t *testing.T) {
 	rulesJSON, err := os.ReadFile("rules.json")
 	require.NoError(t, err)
@@ -385,11 +389,22 @@ func TestBundledRulesDoNotBlockOrdinaryCookies(t *testing.T) {
 		`pref="a b"; session=abc123`,
 		`a="x"; b="y"; c=1`,
 		`session=abc123; theme=dark`,
+		`ajs_user_id=%22user-42%22; ajs_anonymous_id=%22a1b2c3d4-e5f6-7890-abcd-ef1234567890%22`,
 	} {
 		t.Run(cookie, func(t *testing.T) {
 			req := httptest.NewRequest(http.MethodGet, "/page", nil)
 			req.Header.Set("Cookie", cookie)
 			requirePassed(t, m, req)
+		})
+	}
+	for _, cookie := range []string{
+		`user=admin%27%3B`,
+		`theme=dark; user=admin%27%3B; session=abc123`,
+	} {
+		t.Run("blocked "+cookie, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/page", nil)
+			req.Header.Set("Cookie", cookie)
+			requireBlocked(t, m, req)
 		})
 	}
 }
@@ -582,8 +597,8 @@ func TestCookiesGoAcceptsAreNotExtraValues(t *testing.T) {
 	req.Header.Set("Cookie", `a= b; c=1; d=" e"`)
 	primary, extra, err := rve.ExtractValues("COOKIES", req, nil)
 	require.NoError(t, err)
-	assert.Equal(t, "a= b; c=1; d= e", primary)
-	assert.Empty(t, extra, "every pair was parsed by Go")
+	assert.Equal(t, "a= b", primary)
+	assert.Equal(t, []string{"c=1", "d= e"}, extra, "every pair was parsed by Go, and none is repeated as sent")
 }
 
 // TestUserAgentAndContentTypeSeeEveryLine: USER_AGENT and CONTENT_TYPE read
