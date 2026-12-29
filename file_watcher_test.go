@@ -1,12 +1,17 @@
 package caddywaf
 
 import (
+	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/fsnotify/fsnotify"
 	"github.com/phemmer/go-iptrie"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 )
@@ -71,4 +76,73 @@ func TestFileWatcherReloadsOnAtomicRename(t *testing.T) {
 	require.Eventually(t, func() bool { return m.isIPBlacklisted("192.0.2.5:1") },
 		3*time.Second, 25*time.Millisecond,
 		"an in-place write after an atomic rename must still trigger a reload")
+}
+
+// TestFileWatcherSurvivesAnEntryVanishingDuringAdd: on macOS and the BSDs,
+// fsnotify's Add lists the directory and stats every entry, and fails for the
+// whole directory when an entry disappears in between, as the temp file of an
+// atomic write does. The watcher gave up on that error, so the file was never
+// reloaded again. The first Add here fails that way, after a feed has written
+// the whitelist: the watcher must try again and read the file it missed.
+func TestFileWatcherSurvivesAnEntryVanishingDuringAdd(t *testing.T) {
+	logger := zap.NewNop()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "ip_whitelist.txt")
+	m := &Middleware{
+		logger:          logger,
+		blacklistLoader: NewBlacklistLoader(logger),
+		IPWhitelistFile: path,
+	}
+	require.NoError(t, m.rebuildIPWhitelist())
+	require.False(t, m.isIPWhitelisted("203.0.113.7:1"))
+
+	var calls atomic.Int32
+	m.addWatch = func(w *fsnotify.Watcher, d string) error {
+		if calls.Add(1) == 1 {
+			writeAtomic(t, dir, path, "203.0.113.7\n")
+			return fmt.Errorf("%q: %w", filepath.Join(d, ".tmp-ip_whitelist.txt"), fs.ErrNotExist)
+		}
+		return w.Add(d)
+	}
+	m.startFileWatcher([]string{path})
+
+	require.Eventually(t, func() bool { return m.isIPWhitelisted("203.0.113.7:1") },
+		3*time.Second, 20*time.Millisecond,
+		"the whitelist written while Add failed must be read once Add succeeds")
+	assert.Equal(t, int32(2), calls.Load(), "one failed Add, one that succeeded")
+}
+
+// TestFileWatcherWatchesAfreshAFileReplacedDuringAdd: kqueue's Add opens each
+// file of the directory and then watches it. A file replaced in between keeps
+// a watch on the replaced file, which never fires again, and its name counts
+// as known, so the replacement is never reported: hot reload was deaf for that
+// file. The first Add here replaces the file and reports success without
+// watching anything, which is what that dead watch looks like from outside.
+func TestFileWatcherWatchesAfreshAFileReplacedDuringAdd(t *testing.T) {
+	logger := zap.NewNop()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "ip_whitelist.txt")
+	require.NoError(t, os.WriteFile(path, []byte("203.0.113.7\n"), 0o644))
+	m := &Middleware{
+		logger:          logger,
+		blacklistLoader: NewBlacklistLoader(logger),
+		IPWhitelistFile: path,
+	}
+	require.NoError(t, m.rebuildIPWhitelist())
+	require.False(t, m.isIPWhitelisted("198.51.100.9:1"))
+
+	var calls atomic.Int32
+	m.addWatch = func(w *fsnotify.Watcher, d string) error {
+		if calls.Add(1) == 1 {
+			writeAtomic(t, dir, path, "203.0.113.7\n198.51.100.9\n")
+			return nil
+		}
+		return w.Add(d)
+	}
+	m.startFileWatcher([]string{path})
+
+	require.Eventually(t, func() bool { return m.isIPWhitelisted("198.51.100.9:1") },
+		3*time.Second, 20*time.Millisecond,
+		"the file replaced during Add must be watched afresh and read")
+	assert.Equal(t, int32(2), calls.Load(), "one Add during which the file was replaced, one after")
 }
