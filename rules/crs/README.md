@@ -46,8 +46,8 @@ Higher paranoia levels are cumulative: load `crs-pl2.json` on top of
 CRS itself describes PL2 and above as needing per-site tuning, and matching a
 raw body instead of parsed parameter values adds JSON and YAML syntax to what
 the stricter rules see. `TestCRSPL2BenignCorpusPinned` records the result on
-the 29-request benign corpus that PL1 passes in full: with PL1 + PL2 loaded,
-six requests are blocked.
+the 30-request benign corpus that PL1 passes in full: with PL1 + PL2 loaded,
+seven requests are blocked.
 
 | Benign request | Blocked by | Why |
 |---|---|---|
@@ -55,6 +55,7 @@ six requests are blocked.
 | GraphQL query | `crs-942150` | `user(` is in the SQL function-name list (CRS behaves the same) |
 | CI YAML with `${{ inputs.x }}` | `crs-941380` | `{{ }}` is also AngularJS template syntax (CRS behaves the same) |
 | prose form field with `don't` | `crs-942200`, `crs-920230` | quote-context branch; `%27` counts as double encoding (advisory) |
+| multipart file upload | `crs-941330` | matches `"; filename=` in the Content-Disposition of every file part; with the threshold raised, `942180` (`";`) and `942430` (special-character count) match too |
 
 PL3 and PL4 block most of the corpus (`942431`/`942432` restricted-character
 counting, `921210` array parameters). Treat them as material for a tuned

@@ -183,6 +183,15 @@ var crsBenignCorpus = []struct {
 		b := "------WebKitFormBoundaryX\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\nhi\r\n------WebKitFormBoundaryX--\r\n"
 		return crsPost("/u", "multipart/form-data; boundary=----WebKitFormBoundaryX", b)
 	}},
+	{"multipart file upload", func() *http.Request {
+		// Every file part carries a Content-Type line after CRLF: crs-921120
+		// on the raw body blocked every upload until it lost its BODY target.
+		b := "------WebKitFormBoundaryX\r\nContent-Disposition: form-data; name=\"title\"\r\n\r\nHoliday\r\n" +
+			"------WebKitFormBoundaryX\r\nContent-Disposition: form-data; name=\"file\"; filename=\"photo.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n\xff\xd8\xff\xe0JFIF\r\n" +
+			"------WebKitFormBoundaryX\r\nContent-Disposition: form-data; name=\"notes\"; filename=\"notes.txt\"\r\nContent-Type: text/plain\r\n\r\nhello world\r\n" +
+			"------WebKitFormBoundaryX--\r\n"
+		return crsPost("/u", "multipart/form-data; boundary=----WebKitFormBoundaryX", b)
+	}},
 	{"CSS custom properties in body", func() *http.Request {
 		return crsPost("/s", "application/x-www-form-urlencoded", "css=--main-color%3A+%23fff%3B+padding%3A+10px")
 	}},
@@ -382,7 +391,22 @@ func TestCRSPL1RuleCoverage(t *testing.T) {
 // which has no regex equivalent, so the PL1 bundle alone lets it through. The
 // shipped rules.json covers it, which is why the bundle is documented as a
 // complement to rules.json, not a replacement.
+//
+// Two payloads in a url-encoded POST body are not caught either, because the
+// raw multipart framing of every upload matched their rules and those rules
+// lost their BODY target (see tuning.txt): a CRLF followed by a header name
+// (crs-921120) and a quote followed by a semicolon (crs-942540). The same
+// payloads in the query string are still blocked.
 func TestCRSPL1KnownGaps(t *testing.T) {
+	for _, payload := range []string{"lang=en%0d%0aSet-Cookie:%20sess=evil", "user=admin%27%3B"} {
+		for _, files := range [][]string{{crsPL1Bundle}, {"rules.json", crsPL1Bundle}} {
+			code, fired := crsServe(t, crsMiddleware(t, files...), crsPost("/p", "application/x-www-form-urlencoded", payload))
+			assert.NotEqualf(t, http.StatusForbidden, code, "%v: %s in a POST body is a known gap; fired: %v", files, payload, fired)
+		}
+		code, fired := crsServe(t, crsMiddleware(t, crsPL1Bundle), crsGet("/p", payload))
+		assert.Equalf(t, http.StatusForbidden, code, "%s in the query must stay blocked; fired: %v", payload, fired)
+	}
+
 	tautology := func() *http.Request { return crsGet("/login", "user=admin' OR 1=1--") }
 	crsOnly := crsMiddleware(t, crsPL1Bundle)
 	code, fired := crsServe(t, crsOnly, tautology())
@@ -437,6 +461,7 @@ func TestCRSPL2BenignCorpusPinned(t *testing.T) {
 		"JSON with nested numbers and booleans": "crs-942200",            // same
 		"markdown comment body":                 "crs-942200",            // same
 		"English prose body":                    "crs-920230,crs-942200", // %27 counts as double encoding (advisory) + 942200 on "don't"
+		"multipart file upload":                 "crs-941330",            // matches `"; filename=` in the Content-Disposition of a file part
 	}
 	got := map[string]string{}
 	for _, c := range crsBenignCorpus {
