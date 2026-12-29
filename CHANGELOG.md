@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.4.22] - 2026-12-30
+
 ### Changed
 - **`COOKIES` tests each cookie on its own**, as `name=value`, like ModSecurity's `REQUEST_COOKIES`. The cookies were joined into one `name=value; name=value` string, so the `; ` between two cookies completed patterns written for one value: with `crs-pl1.json` at `anomaly_threshold` 5, rule 942540 (a quote followed by `;`) blocked Segment's `ajs_user_id` and `ajs_anonymous_id` cookies, whose values hold percent-encoded quotes. A quote and a `;` inside one cookie are still blocked. A rule that needs the whole header can target `HEADERS:Cookie`. Measured on an M4 Pro, a browser GET with eight cookies and the CRS bundle costs the same (1.65 ms).
 ### Fixed
