@@ -2,11 +2,13 @@ package caddywaf
 
 import (
 	"encoding/json"
+	"os"
 	"regexp"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/fsnotify/fsnotify"
 	"github.com/oschwald/maxminddb-golang"
 	"github.com/phemmer/go-iptrie"
 	"go.uber.org/zap"
@@ -307,14 +309,22 @@ type Middleware struct {
 
 	Tor TorConfig `json:"tor,omitempty"`
 
-	logChan chan LogEntry // Buffered channel for log entries
-	logDone chan struct{} // Signal to stop the logging worker
+	logChan     chan LogEntry // Buffered channel for log entries
+	logStop     chan struct{} // Closed by StopLogWorker; logChan itself is never closed
+	logStopOnce sync.Once
+	logDone     chan struct{} // Closed by the logging worker once it has exited
+
+	// logFile is the file behind the file copy of the log, closed in Shutdown.
+	logFile *os.File
 
 	// watcherStop is closed in Shutdown to stop the per-file fsnotify watcher
 	// goroutines started in Provision; watcherWG waits for them to exit, so a
 	// Caddy reload does not leak the old module's watchers or their inotify handles.
 	watcherStop chan struct{}
 	watcherWG   sync.WaitGroup
+	// addWatch, when set, replaces fsnotify's Watcher.Add in startFileWatcher,
+	// so a test can make the first Add fail the way kqueue does.
+	addWatch func(w *fsnotify.Watcher, dir string) error
 
 	ruleCache *RuleCache // New field for RuleCache
 

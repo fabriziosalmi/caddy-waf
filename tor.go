@@ -26,6 +26,7 @@ type TorConfig struct {
 	RetryInterval        string `json:"retry_interval,omitempty"`   // Retry interval (e.g., "5m")
 	lastUpdated          time.Time
 	logger               *zap.Logger
+	stop                 chan struct{} // closed by stopUpdates
 }
 
 // Provision sets up the Tor blocking configuration.
@@ -35,9 +36,20 @@ func (t *TorConfig) Provision(ctx caddy.Context) error {
 		if err := t.updateTorExitNodes(); err != nil {
 			return fmt.Errorf("provisioning tor: %w", err) // Improved error wrapping
 		}
-		go t.scheduleUpdates()
+		t.stop = make(chan struct{})
+		go t.scheduleUpdates(t.stop)
 	}
 	return nil
+}
+
+// stopUpdates ends the update loop of this module instance, so a Caddy reload
+// does not leave the old instance downloading the list and rewriting the
+// blacklist file next to the new one. An update already running finishes.
+func (t *TorConfig) stopUpdates() {
+	if t.stop != nil {
+		close(t.stop)
+		t.stop = nil
+	}
 }
 
 // updateTorExitNodes fetches the latest Tor exit nodes and updates the IP blacklist.
@@ -92,7 +104,7 @@ func (t *TorConfig) updateTorExitNodes() error {
 }
 
 // scheduleUpdates periodically updates the Tor exit node list.
-func (t *TorConfig) scheduleUpdates() {
+func (t *TorConfig) scheduleUpdates(stop <-chan struct{}) {
 	interval, err := time.ParseDuration(t.UpdateInterval)
 	if err != nil {
 		t.logger.Error("Invalid update interval", zap.String("interval", t.UpdateInterval), zap.Error(err))
@@ -111,12 +123,20 @@ func (t *TorConfig) scheduleUpdates() {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 
-	// Use for range to iterate over the ticker channel
-	for range ticker.C {
+	for {
+		select {
+		case <-stop:
+			return
+		case <-ticker.C:
+		}
 		if updateErr := t.updateTorExitNodes(); updateErr != nil { // Renamed err to updateErr for clarity
 			if t.RetryOnFailure {
 				t.logger.Error("Failed to update Tor exit nodes, retrying shortly", zap.Error(updateErr)) // Use updateErr
-				time.Sleep(retryInterval)
+				select {
+				case <-stop:
+					return
+				case <-time.After(retryInterval):
+				}
 				continue
 			} else {
 				t.logger.Error("Failed to update Tor exit nodes, will retry at next scheduled interval", zap.Error(updateErr)) // Use updateErr
