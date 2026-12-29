@@ -2,6 +2,7 @@ package caddywaf
 
 import (
 	"encoding/json"
+	"os"
 	"regexp"
 	"sync"
 	"sync/atomic"
@@ -307,8 +308,13 @@ type Middleware struct {
 
 	Tor TorConfig `json:"tor,omitempty"`
 
-	logChan chan LogEntry // Buffered channel for log entries
-	logDone chan struct{} // Signal to stop the logging worker
+	logChan     chan LogEntry // Buffered channel for log entries
+	logStop     chan struct{} // Closed by StopLogWorker; logChan itself is never closed
+	logStopOnce sync.Once
+	logDone     chan struct{} // Closed by the logging worker once it has exited
+
+	// logFile is the file behind the file copy of the log, closed in Shutdown.
+	logFile *os.File
 
 	// watcherStop is closed in Shutdown to stop the per-file fsnotify watcher
 	// goroutines started in Provision; watcherWG waits for them to exit, so a
