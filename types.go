@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/fsnotify/fsnotify"
 	"github.com/oschwald/maxminddb-golang"
 	"github.com/phemmer/go-iptrie"
 	"go.uber.org/zap"
@@ -321,6 +322,9 @@ type Middleware struct {
 	// Caddy reload does not leak the old module's watchers or their inotify handles.
 	watcherStop chan struct{}
 	watcherWG   sync.WaitGroup
+	// addWatch, when set, replaces fsnotify's Watcher.Add in startFileWatcher,
+	// so a test can make the first Add fail the way kqueue does.
+	addWatch func(w *fsnotify.Watcher, dir string) error
 
 	ruleCache *RuleCache // New field for RuleCache
 
