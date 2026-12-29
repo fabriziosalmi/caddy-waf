@@ -1022,29 +1022,24 @@ func rawPairIsParsed(pair string, c *http.Cookie) bool {
 
 // Helper function to extract all cookies.
 //
-// The primary value is the cookies Go's parser accepts, serialised as
-// "name=value; name=value" as before. Go drops a cookie it considers invalid (a
-// double quote or backslash in the value, a byte outside ASCII, a name with a
+// Every cookie is a value of its own, "name=value", and is tested alone, as
+// ModSecurity tests each cookie. The cookies were joined into one
+// "name=value; name=value" string, so the "; " between two cookies completed
+// patterns written for a single value: the CRS rule 942540 (a quote followed by
+// ";") matched two ordinary cookies whose values end in a quote.
+//
+// The cookies Go's parser accepts come first, in order, with the value as Go
+// returns it (quotes removed). Go drops a cookie it considers invalid (a double
+// quote or backslash in the value, a byte outside ASCII, a name with a
 // character a token may not hold) and returns no cookie at all past its count
 // limit, but the raw header still reaches the backend and lenient backends
-// keep those cookies. Every raw pair Go did not return is therefore a value of
-// its own, "name=value" as sent. Each pair is tested alone, as ModSecurity tests
-// each cookie, so the ";" between two cookies can never complete a pattern.
+// keep those cookies, so every raw pair Go did not return follows, as sent.
 func (rve *RequestValueExtractor) extractAllCookies(r *http.Request, logMessage string, target string) (string, []string, error) {
 	cookies := r.Cookies()
 	raw := rawCookiePairs(r.Header)
 	tv := targetValues{}
-	if len(cookies) > 0 {
-		var b strings.Builder
-		for i, cookie := range cookies {
-			if i > 0 {
-				b.WriteString("; ")
-			}
-			b.WriteString(cookie.Name)
-			b.WriteByte('=')
-			b.WriteString(cookie.Value)
-		}
-		tv.values = append(tv.values, b.String())
+	for _, cookie := range cookies {
+		tv.add(cookie.Name + "=" + cookie.Value)
 	}
 	// Go returns the cookies it accepts in the order they were sent, so the
 	// parsed list is a subsequence of the raw pairs and one pass finds the

@@ -108,8 +108,7 @@
     "pattern": "[\\r\\n]\\W*?(?:content-(?:type|length)|set-cookie|location):\\s*\\w",
     "targets": [
       "COOKIES",
-      "ARGS",
-      "BODY"
+      "ARGS"
     ],
     "severity": "CRITICAL",
     "action": "log",
@@ -1651,8 +1650,7 @@
     "pattern": "(?:^|[&=\"]|:\\s*)(?:[^']*'|[^\"]*\"|[^`]*`)[\\s\\x0b]*;",
     "targets": [
       "COOKIES",
-      "ARGS",
-      "BODY"
+      "ARGS"
     ],
     "severity": "CRITICAL",
     "action": "log",
