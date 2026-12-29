@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **`caddy build-info` of a release binary names the release.** `build-release.sh` passed `--with github.com/fabriziosalmi/caddy-waf=./`, so xcaddy required the newest version on the module proxy, which during a release is still the previous one: the v0.4.21 assets list `caddy-waf v0.4.20`. The script now passes the tag. The version the WAF reports at runtime was already right.
+
 ## [v0.4.21] - 2026-12-29
 
 ### Security

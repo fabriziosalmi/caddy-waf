@@ -35,7 +35,11 @@ stage="dist/${name}"
 rm -rf "$stage"
 mkdir -p "$stage"
 
-"$XCADDY" build "$CADDY_VERSION" --with "${MODULE}=./" --output "${stage}/${bin}"
+# With a tag, the module is required at that version and replaced by this
+# checkout, so `caddy build-info` names the release. Without the version xcaddy
+# requires the newest version on the module proxy, which during a release is
+# still the previous one.
+"$XCADDY" build "$CADDY_VERSION" --with "${MODULE}${TAG:+@${TAG}}=./" --output "${stage}/${bin}"
 cp LICENSE README.md rules.json "$stage/"
 
 # The binary must be a program for the target, not a Go package archive.
