@@ -47,6 +47,7 @@ import (
 var (
 	_ caddy.Module                = (*Middleware)(nil) // <-- AGGIUNGI QUESTA RIGA!
 	_ caddy.Provisioner           = (*Middleware)(nil)
+	_ caddy.CleanerUpper          = (*Middleware)(nil)
 	_ caddyhttp.MiddlewareHandler = (*Middleware)(nil)
 	_ caddyfile.Unmarshaler       = (*Middleware)(nil)
 	_ caddy.Validator             = (*Middleware)(nil) // Assicurati che anche questa sia presente se hai un metodo Validate()
@@ -174,6 +175,7 @@ func (m *Middleware) Provision(ctx caddy.Context) error {
 		m.logger.Error("Failed to open log file; the WAF stays active and logs to the console only",
 			zap.String("path", m.LogFilePath), zap.Error(err))
 	} else {
+		m.logFile = fileSync
 		m.logger = zap.New(zapcore.NewTee(
 			consoleCore,
 			zapcore.NewCore(fileEncoder, zapcore.AddSync(fileSync), logLevel),
@@ -375,7 +377,21 @@ func (m *Middleware) Provision(ctx caddy.Context) error {
 	return nil
 }
 
+// Cleanup is what Caddy calls when it unloads the module: on every config
+// reload, at shutdown, and after a Provision or Validate that failed. Without it
+// Shutdown never ran inside Caddy, so each reload left the old instance's log
+// file open and its file watchers, log worker, rate limiter cleanup and Tor
+// updates running.
+func (m *Middleware) Cleanup() error {
+	return m.Shutdown(context.Background())
+}
+
+// Shutdown releases what Provision set up. It may run on a module whose
+// Provision stopped halfway, and more than once.
 func (m *Middleware) Shutdown(ctx context.Context) error {
+	if m.logger == nil {
+		m.logger = zap.NewNop()
+	}
 	m.logger.Info("Starting WAF middleware shutdown procedures")
 	m.isShuttingDown = true
 
@@ -387,6 +403,9 @@ func (m *Middleware) Shutdown(ctx context.Context) error {
 		m.watcherWG.Wait()
 		m.watcherStop = nil
 	}
+
+	// Stop the Tor exit node updates
+	m.Tor.stopUpdates()
 
 	// Stop the rate limiter cleanup
 	if m.rateLimiter != nil {
@@ -462,7 +481,7 @@ func (m *Middleware) Shutdown(ctx context.Context) error {
 		}
 		hitCount := atomicCounter.Load()
 
-		m.logger.Info("Rule Hit",
+		m.logger.Debug("Rule Hit",
 			zap.String("rule_id", string(ruleID)),
 			zap.Int64("hits", hitCount),
 		)
@@ -470,6 +489,15 @@ func (m *Middleware) Shutdown(ctx context.Context) error {
 	})
 
 	m.logger.Info("WAF middleware shutdown procedures completed")
+
+	// Close the log file last, after the final lines above reached it.
+	if m.logFile != nil {
+		_ = m.logger.Sync()
+		if err := m.logFile.Close(); err != nil && firstError == nil {
+			firstError = fmt.Errorf("error closing log file: %w", err)
+		}
+		m.logFile = nil
+	}
 	return firstError
 }
 
