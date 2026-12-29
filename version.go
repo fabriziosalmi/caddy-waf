@@ -12,7 +12,8 @@ var readBuildInfo = debug.ReadBuildInfo
 // resolveVersion decides the version the WAF reports, in this order:
 //
 //  1. ModuleVersion, when a build injects it with -ldflags -X (the release
-//     workflow and the Docker image do, from the git tag);
+//     workflow does, from the git tag; the Docker image does not, and reports
+//     wafVersionDefault);
 //  2. the version Go recorded for this module in the binary's build info.
 //     This is what `xcaddy build --with github.com/fabriziosalmi/caddy-waf@vX`,
 //     `caddy add-package` and caddyserver.com/download produce, so those
