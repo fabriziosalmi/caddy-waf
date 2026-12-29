@@ -18,7 +18,9 @@ package caddywaf
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"net/netip"
 	"os"
@@ -45,6 +47,7 @@ import (
 var (
 	_ caddy.Module                = (*Middleware)(nil) // <-- AGGIUNGI QUESTA RIGA!
 	_ caddy.Provisioner           = (*Middleware)(nil)
+	_ caddy.CleanerUpper          = (*Middleware)(nil)
 	_ caddyhttp.MiddlewareHandler = (*Middleware)(nil)
 	_ caddyfile.Unmarshaler       = (*Middleware)(nil)
 	_ caddy.Validator             = (*Middleware)(nil) // Assicurati che anche questa sia presente se hai un metodo Validate()
@@ -172,6 +175,7 @@ func (m *Middleware) Provision(ctx caddy.Context) error {
 		m.logger.Error("Failed to open log file; the WAF stays active and logs to the console only",
 			zap.String("path", m.LogFilePath), zap.Error(err))
 	} else {
+		m.logFile = fileSync
 		m.logger = zap.New(zapcore.NewTee(
 			consoleCore,
 			zapcore.NewCore(fileEncoder, zapcore.AddSync(fileSync), logLevel),
@@ -373,7 +377,21 @@ func (m *Middleware) Provision(ctx caddy.Context) error {
 	return nil
 }
 
+// Cleanup is what Caddy calls when it unloads the module: on every config
+// reload, at shutdown, and after a Provision or Validate that failed. Without it
+// Shutdown never ran inside Caddy, so each reload left the old instance's log
+// file open and its file watchers, log worker, rate limiter cleanup and Tor
+// updates running.
+func (m *Middleware) Cleanup() error {
+	return m.Shutdown(context.Background())
+}
+
+// Shutdown releases what Provision set up. It may run on a module whose
+// Provision stopped halfway, and more than once.
 func (m *Middleware) Shutdown(ctx context.Context) error {
+	if m.logger == nil {
+		m.logger = zap.NewNop()
+	}
 	m.logger.Info("Starting WAF middleware shutdown procedures")
 	m.isShuttingDown = true
 
@@ -385,6 +403,9 @@ func (m *Middleware) Shutdown(ctx context.Context) error {
 		m.watcherWG.Wait()
 		m.watcherStop = nil
 	}
+
+	// Stop the Tor exit node updates
+	m.Tor.stopUpdates()
 
 	// Stop the rate limiter cleanup
 	if m.rateLimiter != nil {
@@ -460,7 +481,7 @@ func (m *Middleware) Shutdown(ctx context.Context) error {
 		}
 		hitCount := atomicCounter.Load()
 
-		m.logger.Info("Rule Hit",
+		m.logger.Debug("Rule Hit",
 			zap.String("rule_id", string(ruleID)),
 			zap.Int64("hits", hitCount),
 		)
@@ -468,6 +489,15 @@ func (m *Middleware) Shutdown(ctx context.Context) error {
 	})
 
 	m.logger.Info("WAF middleware shutdown procedures completed")
+
+	// Close the log file last, after the final lines above reached it.
+	if m.logFile != nil {
+		_ = m.logger.Sync()
+		if err := m.logFile.Close(); err != nil && firstError == nil {
+			firstError = fmt.Errorf("error closing log file: %w", err)
+		}
+		m.logFile = nil
+	}
 	return firstError
 }
 
@@ -567,9 +597,15 @@ func (m *Middleware) startFileWatcher(filePaths []string) {
 			// swap with no re-arming, because the directory inode is stable.
 			dir := filepath.Dir(file)
 			base := filepath.Base(file)
-			if err := watcher.Add(dir); err != nil {
+			retried, err := m.watchDir(watcher, dir, file)
+			if err != nil {
 				m.logger.Error("Failed to watch directory", zap.String("dir", dir), zap.String("file", file), zap.Error(err))
 				return
+			}
+			// A change made while Add was being retried sent no event, so the
+			// file is read once now.
+			if _, err := os.Stat(file); retried && err == nil {
+				m.reloadWatchedFile(file, "watch retried")
 			}
 
 			for {
@@ -595,21 +631,7 @@ func (m *Middleware) startFileWatcher(filePaths []string) {
 					if event.Op&(fsnotify.Write|fsnotify.Create|fsnotify.Rename) == 0 {
 						continue
 					}
-					m.logger.Info("Detected configuration change. Reloading...",
-						zap.String("file", file), zap.String("op", event.Op.String()))
-					if m.isRuleFile(file) {
-						if err := m.ReloadRules(); err != nil {
-							m.logger.Error("Failed to reload rules after change", zap.String("file", file), zap.Error(err))
-						} else {
-							m.logger.Info("Rules reloaded successfully", zap.String("file", file))
-						}
-					} else {
-						if err := m.ReloadConfig(); err != nil {
-							m.logger.Error("Failed to reload config after change", zap.Error(err))
-						} else {
-							m.logger.Info("Configuration reloaded successfully")
-						}
-					}
+					m.reloadWatchedFile(file, event.Op.String())
 				case err, ok := <-watcher.Errors:
 					if !ok {
 						return
@@ -618,6 +640,89 @@ func (m *Middleware) startFileWatcher(filePaths []string) {
 				}
 			}
 		}(path)
+	}
+}
+
+// watchAddAttempts bounds how often watchDir tries to add a directory whose
+// listing changed under it; watchAddRetryDelay is the pause between tries.
+const (
+	watchAddAttempts   = 10
+	watchAddRetryDelay = 20 * time.Millisecond
+)
+
+// watchDir adds dir, which holds file, to the watcher and reports whether it
+// had to try again. On macOS and the BSDs fsnotify uses kqueue, whose Add lists
+// the directory, then opens and watches every entry. An atomic write during
+// that scan breaks it in two ways:
+//   - the temp file disappears between the listing and its stat, and Add fails
+//     with "no such file or directory" for the whole directory;
+//   - file is replaced between its open and its watch, and the watch stays on
+//     the replaced file, which never fires again, while the name counts as
+//     known, so the replacement is never reported either.
+//
+// Either way the file was not reloaded again until Caddy restarted. Add is
+// tried again while the directory exists, and the directory is watched afresh
+// when file is not the same file after Add as before it.
+func (m *Middleware) watchDir(watcher *fsnotify.Watcher, dir, file string) (bool, error) {
+	add := watcher.Add
+	if m.addWatch != nil {
+		add = func(d string) error { return m.addWatch(watcher, d) }
+	}
+	for attempt := 1; ; attempt++ {
+		before, _ := os.Stat(file)
+		err := add(dir)
+		if err == nil {
+			after, _ := os.Stat(file)
+			if sameFileOrAbsent(before, after) || attempt == watchAddAttempts {
+				return attempt > 1, nil
+			}
+			m.logger.Debug("Watched file was replaced while its directory was being added; watching it afresh",
+				zap.String("file", file), zap.Int("attempt", attempt))
+			_ = watcher.Remove(dir)
+			continue
+		}
+		if !errors.Is(err, fs.ErrNotExist) || attempt == watchAddAttempts {
+			return attempt > 1, err
+		}
+		if _, statErr := os.Stat(dir); statErr != nil {
+			return attempt > 1, err
+		}
+		m.logger.Debug("Watching directory failed, an entry vanished; trying again",
+			zap.String("dir", dir), zap.Int("attempt", attempt), zap.Error(err))
+		select {
+		case <-m.watcherStop:
+			return attempt > 1, err
+		case <-time.After(watchAddRetryDelay):
+		}
+	}
+}
+
+// sameFileOrAbsent reports whether two stats of a path name the same file, or
+// both found nothing.
+func sameFileOrAbsent(a, b os.FileInfo) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return os.SameFile(a, b)
+}
+
+// reloadWatchedFile reloads what file feeds: the rules for a rule file,
+// otherwise the blacklists, the whitelist and the rules.
+func (m *Middleware) reloadWatchedFile(file, op string) {
+	m.logger.Info("Detected configuration change. Reloading...",
+		zap.String("file", file), zap.String("op", op))
+	if m.isRuleFile(file) {
+		if err := m.ReloadRules(); err != nil {
+			m.logger.Error("Failed to reload rules after change", zap.String("file", file), zap.Error(err))
+		} else {
+			m.logger.Info("Rules reloaded successfully", zap.String("file", file))
+		}
+		return
+	}
+	if err := m.ReloadConfig(); err != nil {
+		m.logger.Error("Failed to reload config after change", zap.Error(err))
+	} else {
+		m.logger.Info("Configuration reloaded successfully")
 	}
 }
 
