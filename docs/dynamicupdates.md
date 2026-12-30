@@ -48,6 +48,7 @@ Both functions take the middleware mutex (`m.mu.Lock`) for the duration of the r
 | `rate_limit { ... }` | No. The limiter is built once during `Provision`. |
 | `block_countries` / `whitelist_countries` / `block_asns` (paths and ISO codes) | No. |
 | `tor { ... }` settings | No. The fetcher schedule is set once during `Provision`. |
+| `ip_blacklist_url` settings | No. The list itself is refreshed every `update_interval`. |
 | `custom_response` definitions | No. |
 | `redact_sensitive_data` | No. |
 | `max_request_body_size` | No. |
@@ -59,6 +60,10 @@ For any "No" above, run `caddy reload` so Caddy re-parses the configuration and 
 ## Tor exit-node updates
 
 The Tor fetcher runs on its own schedule (`tor.update_interval`, default `24h`). On each tick it fetches the current exit-node list and writes it to `tor.tor_ip_blacklist_file`. To make those addresses effective in the IP blacklist, configure `ip_blacklist_file` to point at the same path (or merge the Tor file into your IP blacklist out-of-band). See [configuration.md](configuration.md) for details on the `tor` block.
+
+## IP blacklist from a URL
+
+`ip_blacklist_url` downloads its list when the module is loaded and then every `update_interval` (default `24h`), and swaps it in atomically without touching `ip_blacklist_file` or reloading the rules. A failed or invalid download leaves the last good list in use. See [blacklists.md](blacklists.md#ip-blacklist-from-a-url-ip_blacklist_url).
 
 ## Reload via the Caddy admin API
 
@@ -72,7 +77,7 @@ curl -X POST http://localhost:2019/load \
      -d @caddy.json
 ```
 
-A `caddy reload` provisions and starts the new configuration first, then stops the previous one and calls `Cleanup` on its modules. For the WAF, `Cleanup` runs `Shutdown`: it stops the file watchers, the Tor updates, the rate-limiter cleanup and the log worker, closes the GeoIP databases and the log file, and releases the rules and the lists. Until then both instances are in memory, each with its own copy of the rules and the lists.
+A `caddy reload` provisions and starts the new configuration first, then stops the previous one and calls `Cleanup` on its modules. For the WAF, `Cleanup` runs `Shutdown`: it stops the file watchers, the Tor and `ip_blacklist_url` updates, the rate-limiter cleanup and the log worker, closes the GeoIP databases and the log file, and releases the rules and the lists. Until then both instances are in memory, each with its own copy of the rules and the lists.
 
 Two Caddy settings decide when the previous instance is released:
 
@@ -86,6 +91,7 @@ Two Caddy settings decide when the previous instance is released:
 - **Duplicate rule ID**: dropped with a WARN log; the first occurrence wins.
 - **Invalid regex**: rule dropped with a WARN log.
 - **Invalid IP/CIDR line in the IP blacklist**: line skipped, counted in `invalid_entries`.
+- **Invalid line in the list of `ip_blacklist_url`**: the whole download is refused with an ERROR log.
 
 The previous in-memory state is retained on failure: the WAF continues to enforce the last successfully-loaded configuration.
 

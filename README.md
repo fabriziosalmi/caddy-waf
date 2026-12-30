@@ -32,7 +32,7 @@ The middleware is implemented as a single Caddy module registered under the ID `
 | Multi-phase inspection | Phase 1 (request headers and pre-request checks), Phase 2 (request body), Phase 3 (response headers), Phase 4 (response body). |
 | Anomaly scoring | Each rule contributes its `score` to a per-request total; requests are blocked when the total reaches `anomaly_threshold`. |
 | Explicit actions | Rule `mode` of `block` or `log`. `block` short-circuits the request; `log` records the match and continues. |
-| IP blacklist | Plain IPs and CIDR ranges (IPv4 and IPv6) stored in a prefix trie ([`go-iptrie`](https://github.com/phemmer/go-iptrie)). |
+| IP blacklist | Plain IPs and CIDR ranges (IPv4 and IPv6) stored in a prefix trie ([`go-iptrie`](https://github.com/phemmer/go-iptrie)). Read from a file, from an HTTPS URL on an interval, or both. |
 | DNS blacklist | Exact-match (case-insensitive) host lookup. |
 | GeoIP country block / whitelist | MaxMind GeoLite2 Country MMDB. |
 | ASN block | MaxMind GeoLite2 ASN MMDB. |

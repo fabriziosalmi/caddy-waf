@@ -312,6 +312,17 @@ func (m *Middleware) Provision(ctx caddy.Context) error {
 		}
 	}
 
+	// Start the updates of the IP blacklist that comes from a URL
+	if m.IPBlacklistURL != nil {
+		if err := m.IPBlacklistURL.start(m.logger, func(list *iptrie.Trie) {
+			m.mu.Lock()
+			m.urlIPBlacklist = list
+			m.mu.Unlock()
+		}); err != nil {
+			return err
+		}
+	}
+
 	// Build the IP whitelist from inline entries and/or the whitelist file.
 	if len(m.IPWhitelist) > 0 || m.IPWhitelistFile != "" {
 		if err := m.rebuildIPWhitelist(); err != nil {
@@ -403,6 +414,7 @@ func (m *Middleware) releaseLoadedData() {
 	m.mu.Lock()
 	m.Rules = nil
 	m.ipBlacklist = nil
+	m.urlIPBlacklist = nil
 	m.ipWhitelist = nil
 	m.dnsBlacklist = nil
 	m.ruleCache = NewRuleCache()
@@ -427,6 +439,9 @@ func (m *Middleware) Shutdown(ctx context.Context) error {
 
 	// Stop the Tor exit node updates
 	m.Tor.stopUpdates()
+
+	// Stop the updates of the IP blacklist from its URL
+	m.IPBlacklistURL.stop()
 
 	// Stop the rate limiter cleanup
 	if m.rateLimiter != nil {

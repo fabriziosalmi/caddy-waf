@@ -9,6 +9,7 @@ import (
 
 	"go.uber.org/zap"
 
+	"github.com/caddyserver/caddy/v2"
 	"github.com/caddyserver/caddy/v2/caddyconfig/caddyfile"
 )
 
@@ -194,6 +195,7 @@ func (cl *ConfigLoader) UnmarshalCaddyfile(d *caddyfile.Dispenser, m *Middleware
 		"log_json":                    cl.parseLogJSON,
 		"rule_file":                   cl.parseRuleFile,
 		"ip_blacklist_file":           cl.parseBlacklistFileDirective(true), // Use directive-specific helper
+		"ip_blacklist_url":            cl.parseIPBlacklistURL,
 		"whitelist_ip":                cl.parseWhitelistIP,
 		"whitelist_file":              cl.parseWhitelistFile,
 		"trusted_proxies":             cl.parseTrustedProxies,
@@ -432,6 +434,52 @@ func (cl *ConfigLoader) parseBlacklistFileDirective(isIP bool) func(d *caddyfile
 		)
 		return nil
 	}
+}
+
+// parseIPBlacklistURL parses the ip_blacklist_url directive: an IP blacklist
+// downloaded over HTTPS and refreshed on an interval.
+//
+//	ip_blacklist_url https://example.com/blacklist.txt {
+//		update_interval 1h
+//		timeout         30s
+//		max_size        10485760
+//	}
+func (cl *ConfigLoader) parseIPBlacklistURL(d *caddyfile.Dispenser, m *Middleware) error {
+	if m.IPBlacklistURL != nil {
+		return d.Err("ip_blacklist_url can only be set once")
+	}
+	var list IPBlacklistURLConfig
+	if !d.Args(&list.URL) {
+		return d.ArgErr()
+	}
+	for nesting := d.Nesting(); d.NextBlock(nesting); {
+		option := d.Val()
+		switch option {
+		case "update_interval", "timeout":
+			if !d.NextArg() {
+				return d.ArgErr()
+			}
+			duration, err := caddy.ParseDuration(d.Val())
+			if err != nil || duration <= 0 {
+				return d.Errf("ip_blacklist_url %s must be a positive duration, got %q", option, d.Val())
+			}
+			if option == "timeout" {
+				list.Timeout = caddy.Duration(duration)
+			} else {
+				list.UpdateInterval = caddy.Duration(duration)
+			}
+		case "max_size":
+			size, err := cl.parseByteSize(d, "ip_blacklist_url max_size")
+			if err != nil {
+				return err
+			}
+			list.MaxSize = size
+		default:
+			return d.Errf("unrecognized ip_blacklist_url option: %s", option)
+		}
+	}
+	m.IPBlacklistURL = &list
+	return nil
 }
 
 func (cl *ConfigLoader) parseAnomalyThreshold(d *caddyfile.Dispenser, m *Middleware) error {

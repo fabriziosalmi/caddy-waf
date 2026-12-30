@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **`ip_blacklist_url` — an IP blacklist downloaded over HTTPS and refreshed on an interval.** It takes any URL that serves the format of `ip_blacklist_file`, one IP address or CIDR range per line, and is checked next to that file. `update_interval` (24h), `timeout` (30s) and `max_size` (10 MiB) are settable. A failed or invalid download is logged and leaves the last good list in use, a copy of which is kept in Caddy's data directory for the next start. The updates stop when Caddy unloads the module. (closes [#283](https://github.com/fabriziosalmi/caddy-waf/issues/283))
+
 ## [v0.4.23] - 2026-12-30
 
 ### Fixed

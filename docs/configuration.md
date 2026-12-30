@@ -97,6 +97,7 @@ The full list is the `directiveHandlers` map in [`config.go`](https://github.com
 | `log_buffer` | `<positive int>` | `1000` | Capacity of the asynchronous log channel. When full, logs fall back to synchronous emission. |
 | `rule_file` | `<file>` | none | Path to a JSON rule file. Repeat the directive to load multiple files. At least one `rule_file` is required. |
 | `ip_blacklist_file` | `<file>` | unset | Path to the IP blacklist (single IPs and CIDR ranges). The file is created empty if it does not exist. |
+| `ip_blacklist_url` | `<https URL>` + optional block (see below) | unset | An IP blacklist downloaded over HTTPS and refreshed on an interval, in the format of `ip_blacklist_file` and checked next to it. |
 | `dns_blacklist_file` | `<file>` | unset | Path to the DNS blacklist (one host per line). The file is created empty if it does not exist. |
 | `whitelist_ip` | `<entry> [<entry> …]` | unset | IPs, CIDR ranges, or the token `private_ranges`, exempt from the **IP-reputation** checks. Repeatable. See [IP whitelist](#ip-whitelist). |
 | `whitelist_file` | `<file>` | unset | Path to a file of IPs/CIDR ranges (one per line, `#` comments allowed) exempt from the **IP-reputation** checks. Hot-reloaded on change — the whitelist counterpart to `ip_blacklist_file`. See [IP whitelist](#ip-whitelist). |
@@ -149,6 +150,26 @@ Parsed in [`config.go`](https://github.com/fabriziosalmi/caddy-waf/blob/main/con
 | `retry_interval` | `<duration>` | `5m` | Delay between retries when `retry_on_failure=true`. |
 
 The HTTP client used for the fetch has a 30 s timeout. A custom URL can be supplied via JSON only — see [the JSON-only fields](#json-only-fields) below.
+
+### `ip_blacklist_url` block
+
+Parsed in [`config.go`](https://github.com/fabriziosalmi/caddy-waf/blob/main/config.go) (`parseIPBlacklistURL`); updater in [`ip_blacklist_url.go`](https://github.com/fabriziosalmi/caddy-waf/blob/main/ip_blacklist_url.go).
+
+```caddyfile
+ip_blacklist_url https://example.com/blacklist.txt {
+    update_interval 1h
+    timeout         30s
+    max_size        10485760
+}
+```
+
+| Sub-directive | Arguments | Default | Description |
+|---|---|---|---|
+| `update_interval` | `<duration>` | `24h` | Time between two downloads. The first one begins when the module is loaded. |
+| `timeout` | `<duration>` | `30s` | Limit for a whole download, from connecting to the last byte. |
+| `max_size` | `<bytes>` | `10485760` (10 MiB) | Largest list accepted, measured after decompression. A larger one is refused, not cut. |
+
+JSON: `"ip_blacklist_url": {"url": "https://example.com/blacklist.txt", "update_interval": "1h", "timeout": "30s", "max_size": 10485760}`. What happens when a download fails: [IP blacklist from a URL](blacklists.md#ip-blacklist-from-a-url-ip_blacklist_url).
 
 ### `custom_response` directive
 
