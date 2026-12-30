@@ -388,6 +388,27 @@ func (m *Middleware) Cleanup() error {
 
 // Shutdown releases what Provision set up. It may run on a module whose
 // Provision stopped halfway, and more than once.
+// releaseLoadedData drops the rules, the IP lists, the DNS blacklist and the
+// regex cache, so an unloaded instance that something still references no
+// longer holds them. With reverse_proxy stream_close_delay, a WebSocket opened
+// through the old config keeps the old route, and with it this module,
+// reachable until the stream closes: each such stream kept a full copy of the
+// lists in memory (#286). The release waits for the phase evaluations in
+// progress; a later one refuses the request instead of passing it unchecked
+// (see handlePhase).
+func (m *Middleware) releaseLoadedData() {
+	m.releaseMu.Lock()
+	defer m.releaseMu.Unlock()
+	m.released = true
+	m.mu.Lock()
+	m.Rules = nil
+	m.ipBlacklist = nil
+	m.ipWhitelist = nil
+	m.dnsBlacklist = nil
+	m.ruleCache = NewRuleCache()
+	m.mu.Unlock()
+}
+
 func (m *Middleware) Shutdown(ctx context.Context) error {
 	if m.logger == nil {
 		m.logger = zap.NewNop()
@@ -415,6 +436,9 @@ func (m *Middleware) Shutdown(ctx context.Context) error {
 	} else {
 		m.logger.Debug("Rate limiter is nil, no cleanup signaling needed.")
 	}
+
+	// Nothing can swap the loaded data any more: release it.
+	m.releaseLoadedData()
 
 	// Stop the asynchronous logging worker
 	m.logger.Debug("Stopping logging worker...")

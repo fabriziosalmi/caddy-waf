@@ -328,6 +328,12 @@ type Middleware struct {
 
 	ruleCache *RuleCache // New field for RuleCache
 
+	// releaseMu orders Shutdown's release of the loaded data (releaseLoadedData)
+	// against the phase evaluations that read it: a phase holds it for reading
+	// while it runs, the release takes it for writing. released is set under it.
+	releaseMu sync.RWMutex
+	released  bool
+
 	IPBlacklistBlockCount  int64 `json:"ip_blacklist_hits"`
 	muIPBlacklistMetrics   sync.Mutex
 	DNSBlacklistBlockCount int64 `json:"dns_blacklist_hits"`

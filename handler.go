@@ -270,14 +270,23 @@ func getLogID(ctx context.Context) string {
 // hasResponseBodyRules reports whether any Phase 4 rule is configured. When
 // none is, the response body never has to be held in memory at all.
 func (m *Middleware) hasResponseBodyRules() bool {
-	return len(m.Rules[4]) > 0
+	return len(m.phaseRules(4)) > 0
 }
 
 // hasResponseHeaderRules reports whether any Phase 3 rule is configured. When
 // none is, the response's status line is forwarded as soon as the upstream
 // writes it, exactly as without the WAF.
 func (m *Middleware) hasResponseHeaderRules() bool {
-	return len(m.Rules[3]) > 0
+	return len(m.phaseRules(3)) > 0
+}
+
+// phaseRules returns the rules of one phase. ReloadConfig and Shutdown replace
+// m.Rules under m.mu, so it is read under the lock; the slice it returns stays
+// valid for the caller after a replacement.
+func (m *Middleware) phaseRules(phase int) []Rule {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.Rules[phase]
 }
 
 // hasRequestBodyRules reports whether any request-phase rule reads the request
@@ -285,7 +294,7 @@ func (m *Middleware) hasResponseHeaderRules() bool {
 // ServeHTTP leaves the body untouched so it streams straight through.
 func (m *Middleware) hasRequestBodyRules() bool {
 	for _, phase := range []int{1, 2, 3} {
-		for _, rule := range m.Rules[phase] {
+		for _, rule := range m.phaseRules(phase) {
 			for _, t := range rule.Targets {
 				u := strings.ToUpper(strings.TrimSpace(t))
 				// FILE_NAME and FILE_MIME_TYPE read the multipart parts from the
@@ -343,9 +352,17 @@ func (m *Middleware) handleResponseBodyPhase(recorder *responseRecorder, r *http
 		return
 	}
 
+	// The module was unloaded while the upstream answered: the request was
+	// inspected in full before it reached the upstream, and the rules are gone.
+	m.releaseMu.RLock()
+	defer m.releaseMu.RUnlock()
+	if m.released {
+		return
+	}
+
 	// Check if rules exist for Phase 4 before iterating
-	rules, ok := m.Rules[4]
-	if !ok || len(rules) == 0 {
+	rules := m.phaseRules(4)
+	if len(rules) == 0 {
 		m.logger.Debug("No rules found for Phase 4")
 		return
 	}
@@ -443,6 +460,20 @@ func (m *Middleware) handlePhase(w http.ResponseWriter, r *http.Request, phase i
 	// a single level check instead of paying that allocation when debug is off,
 	// which is the default (#240). Output is unchanged when debug is enabled.
 	debugOn := m.logger.Core().Enabled(zapcore.DebugLevel)
+
+	// Shutdown releases the rules and the lists once the phases in progress end.
+	// A request phase that starts after it refuses the request: with the rules
+	// gone it would otherwise pass unchecked. A response phase has nothing left
+	// to do, the request having been inspected in full before the upstream.
+	m.releaseMu.RLock()
+	defer m.releaseMu.RUnlock()
+	if m.released {
+		if phase <= 2 {
+			m.blockRequest(w, r, state, http.StatusServiceUnavailable, "module_unloaded", "",
+				zap.Int("phase", phase))
+		}
+		return
+	}
 
 	if debugOn {
 		m.logger.Debug("Starting phase evaluation",
@@ -637,8 +668,8 @@ func (m *Middleware) handlePhase(w http.ResponseWriter, r *http.Request, phase i
 		}
 	}
 
-	rules, ok := m.Rules[phase]
-	if !ok {
+	rules := m.phaseRules(phase)
+	if rules == nil {
 		if debugOn {
 			m.logger.Debug("No rules found for phase", zap.Int("phase", phase))
 		}

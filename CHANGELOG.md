@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **An unloaded WAF instance releases its rules and lists.** `Shutdown` stopped the background work but kept the rules, the IP lists, the DNS blacklist and the regex cache. With `reverse_proxy` `stream_close_delay`, a WebSocket opened before a reload keeps the previous route, and so the previous instance, reachable until it closes: measured with three sites, a 20 MB DNS blacklist and one WebSocket open, heap in use went from 241 MiB to 473 MiB after one reload, and now to 250 MiB. A request that still reaches a released instance is refused with 503 instead of being passed with no rules. Rule lookups on the request path now read the rules under the module lock. docs/dynamicupdates.md describes the order of a reload and the role of `grace_period` and `stream_close_delay`.
+
 ## [v0.4.22] - 2026-12-30
 
 ### Changed
