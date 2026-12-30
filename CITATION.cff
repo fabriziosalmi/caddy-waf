@@ -10,7 +10,7 @@ authors:
 repository-code: "https://github.com/fabriziosalmi/caddy-waf"
 url: "https://github.com/fabriziosalmi/caddy-waf"
 license: "AGPL-3.0"
-version: "0.4.22"
+version: "0.4.23"
 date-released: "2026-12-30"
 keywords:
   - caddy
