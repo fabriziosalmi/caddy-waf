@@ -42,7 +42,7 @@ caddy list-modules | grep waf
 ## Pin a version
 
 ```bash
-caddy add-package github.com/fabriziosalmi/caddy-waf@v0.4.22
+caddy add-package github.com/fabriziosalmi/caddy-waf@v0.4.23
 ```
 
 Any tag from the [Releases](https://github.com/fabriziosalmi/caddy-waf/releases)
