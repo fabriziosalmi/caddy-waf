@@ -72,7 +72,12 @@ curl -X POST http://localhost:2019/load \
      -d @caddy.json
 ```
 
-A `caddy reload` re-runs `Provision` on every module, including the WAF. The previous module instance is shut down (closing GeoIP databases, stopping the rate-limiter cleanup goroutine, and draining the log channel) before the new one is provisioned.
+A `caddy reload` provisions and starts the new configuration first, then stops the previous one and calls `Cleanup` on its modules. For the WAF, `Cleanup` runs `Shutdown`: it stops the file watchers, the Tor updates, the rate-limiter cleanup and the log worker, closes the GeoIP databases and the log file, and releases the rules and the lists. Until then both instances are in memory, each with its own copy of the rules and the lists.
+
+Two Caddy settings decide when the previous instance is released:
+
+- `grace_period` (global option) is how long Caddy waits for active requests before it stops the previous servers. The default is no limit: the previous instance stays in memory until the last request it is serving finishes. If clients hold requests open for a long time (Server-Sent Events, long polling), set it, for example `grace_period 10s`.
+- `stream_close_delay` (`reverse_proxy`): by default Caddy closes WebSocket and other upgraded connections when it unloads the previous configuration. With a delay they stay open, and keep the previous route, with its WAF instance, reachable until they close. The WAF releases its rules and lists on unload, so such a connection no longer keeps a copy of them in memory. A request that still reaches a released instance is refused with 503, never passed unchecked.
 
 ## Failure handling
 
