@@ -187,6 +187,9 @@ type Middleware struct {
 
 	RuleFiles       []string `json:"rule_files"`
 	IPBlacklistFile string   `json:"ip_blacklist_file"`
+	// IPBlacklistURL is an optional second IP blacklist, downloaded over HTTPS
+	// and refreshed on an interval. See ip_blacklist_url.
+	IPBlacklistURL *IPBlacklistURLConfig `json:"ip_blacklist_url,omitempty"`
 	// IPWhitelist holds entries exempt from the IP-reputation checks: bare IPs,
 	// CIDR ranges, or the token "private_ranges". See whitelist_ip in
 	// docs/configuration.md.
@@ -225,6 +228,7 @@ type Middleware struct {
 	BlockASNs        ASNAccessFilter     `json:"block_asns"`
 	Rules            map[int][]Rule      `json:"-"`
 	ipBlacklist      *iptrie.Trie        `json:"-"`
+	urlIPBlacklist   *iptrie.Trie        `json:"-"` // the list of IPBlacklistURL, nil until there is one
 	ipWhitelist      *iptrie.Trie        `json:"-"`
 	dnsBlacklist     map[string]struct{} `json:"-"` // Changed to map[string]struct{}
 	logger           *zap.Logger

@@ -55,6 +55,7 @@ The full table is in [`docs/configuration.md`](docs/configuration.md). A summary
 | `log_buffer` | `log_buffer <positive int>` |
 | `rule_file` | `rule_file <file>` (repeatable) |
 | `ip_blacklist_file` | `ip_blacklist_file <file>` |
+| `ip_blacklist_url` | `ip_blacklist_url <https URL> [{ … }]` — see configuration docs |
 | `dns_blacklist_file` | `dns_blacklist_file <file>` |
 | `anomaly_threshold` | `anomaly_threshold <positive int>` |
 | `block_countries` | `block_countries <mmdb> <ISO> [<ISO> …]` |

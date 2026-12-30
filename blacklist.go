@@ -80,15 +80,15 @@ func (m *Middleware) isIPBlacklisted(addr string) bool {
 	// m.ipBlacklist == nil probe above the lock was a data race. Mirrors what
 	// isDNSBlacklisted already does for the DNS map.
 	m.mu.RLock()
-	trie := m.ipBlacklist
+	trie, urlTrie := m.ipBlacklist, m.urlIPBlacklist
 	m.mu.RUnlock()
 
-	if trie == nil {
+	if trie == nil && urlTrie == nil {
 		m.logger.Debug("IP blacklist not initialized, skipping check")
 		return false
 	}
 
-	if trie.Contains(parsedIP) {
+	if (trie != nil && trie.Contains(parsedIP)) || (urlTrie != nil && urlTrie.Contains(parsedIP)) {
 		m.muIPBlacklistMetrics.Lock()                            // Acquire lock before accessing shared counter
 		m.IPBlacklistBlockCount++                                // Increment the counter
 		m.muIPBlacklistMetrics.Unlock()                          // Release lock after accessing counter

@@ -78,6 +78,30 @@ When the IP blacklist file is rewritten, the file watcher (`fsnotify`) triggers 
 
 The Tor exit-node fetcher writes its own file (`tor_ip_blacklist_file`); to have those addresses become effective in the IP blacklist they must be appended to the file referenced by `ip_blacklist_file` (or that file must be the Tor file).
 
+## IP blacklist from a URL (`ip_blacklist_url`)
+
+Downloads an IP blacklist and refreshes it on an interval, with no cron job around `ip_blacklist_file`:
+
+```caddyfile
+waf {
+    rule_file         /etc/caddy/rules.json
+    ip_blacklist_file /etc/caddy/ip_blacklist.txt
+    ip_blacklist_url  https://example.com/blacklist.txt {
+        update_interval 1h
+    }
+}
+```
+
+- **Both lists apply.** An address on either one is blocked, `whitelist_ip` exempts from both, and a hit counts in `ip_blacklist_hits`. The file on disk is never changed.
+- **HTTPS only.** Any other URL fails startup, and a redirect to one fails the download.
+- **Format**: the [common file syntax](#common-file-syntax), one IP address or CIDR range per line. Archives, CSV and other formats are not read.
+- **A download is used whole or not at all.** If the URL does not answer `200` in time, the list is larger than `max_size`, a line is not an IP address or a CIDR range, or there is no entry at all, the last good list stays in use and the failure is logged at ERROR level. The next try is at the next `update_interval`. This is stricter than `ip_blacklist_file`, which skips a malformed line.
+- **Restarts**: the last good list is kept in the `waf` folder of [Caddy's data directory](https://caddyserver.com/docs/conventions#data-directory) and used from the start, so a restart while the URL is down does not empty it. On the very first start the list applies once its download is done, since Caddy does not wait for it.
+- **A token in the URL** is not logged: log lines show the URL without its query.
+- **Reload and shutdown**: the updates stop when Caddy unloads the module, and a download in progress is aborted.
+
+`timeout` and `max_size` are in [configuration.md](configuration.md#ip_blacklist_url-block).
+
 ## DNS blacklist (`dns_blacklist_file`)
 
 - **Configuration directive**: `dns_blacklist_file <path>`
